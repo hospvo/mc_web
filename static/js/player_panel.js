@@ -4,6 +4,11 @@ function getCurrentServerId() {
     return SERVER_ID;
 }
 
+let minecraftProfileState = {
+    loaded: false,
+    verified: false,
+};
+
 // Tlačítko zpět na dashboard
 function setupBackButton() {
     const btn = document.getElementById('back-btn');
@@ -376,6 +381,61 @@ function formatSize(bytes) {
     return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
 
+async function loadMinecraftProfile() {
+    const card = document.getElementById('minecraft-profile-card');
+    if (!card) return;
+
+    try {
+        const response = await fetch(`/api/player/minecraft-profile?server_id=${getCurrentServerId()}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const profile = await response.json();
+        minecraftProfileState = {
+            loaded: true,
+            verified: !!profile.verified,
+            canSendReport: !!profile.can_send_report,
+        };
+
+        if (!profile.verified) {
+            card.innerHTML = `
+                <div class="reports-empty">
+                    <i class="fas fa-link"></i>
+                    Minecraft ucet zatim neni propojeny. Ve hre pouzijte /webcode a kod zadejte na dashboardu.
+                </div>
+            `;
+            return;
+        }
+
+        const lastSeen = profile.last_seen_at ? new Date(profile.last_seen_at).toLocaleString('cs-CZ') : '-';
+        const verifiedAt = profile.verified_at ? new Date(profile.verified_at).toLocaleString('cs-CZ') : '-';
+        const statusClass = profile.is_online ? 'minecraft-online' : 'minecraft-offline';
+        const statusText = profile.is_online ? 'Online' : 'Offline';
+        const minecraftName = escapeHtml(profile.minecraft_name);
+
+        card.innerHTML = `
+            <div class="minecraft-player-item">
+                <div>
+                    <strong>${minecraftName}</strong>
+                    <span class="minecraft-player-status ${statusClass}">${statusText}</span>
+                    <div class="player-report-meta">
+                        <span>Overen: ${verifiedAt}</span>
+                        <span>Naposledy: ${lastSeen}</span>
+                    </div>
+                </div>
+                <div class="minecraft-playtime">${profile.total_playtime_label}</div>
+            </div>
+        `;
+    } catch (error) {
+        console.error('Chyba pri nacitani Minecraft profilu:', error);
+        card.innerHTML = `<div class="text-danger">Nepodarilo se nacist Minecraft profil: ${escapeHtml(error.message)}</div>`;
+    }
+}
+
+function escapeHtml(value) {
+    const div = document.createElement('div');
+    div.textContent = value || '';
+    return div.innerHTML;
+}
+
 async function downloadModpack(packId) {
     try {
         // ZMĚNA: Použij player endpoint
@@ -465,6 +525,15 @@ async function sendReport() {
     const message = document.getElementById('report-message').value.trim();
     const feedback = document.getElementById('report-feedback');
 
+    if (!minecraftProfileState.loaded) {
+        await loadMinecraftProfile();
+    }
+
+    if (!minecraftProfileState.canSendReport) {
+        showMinecraftVerificationModal();
+        return;
+    }
+
     if (!message) {
         feedback.textContent = 'Zpráva nesmí být prázdná.';
         feedback.className = 'text-danger';
@@ -491,6 +560,12 @@ async function sendReport() {
 
         const result = await response.json();
 
+        if (response.status === 403 && result.code === 'verification_required') {
+            minecraftProfileState.canSendReport = false;
+            showMinecraftVerificationModal();
+            return;
+        }
+
         if (result.success) {
             feedback.textContent = result.message || 'Nahlášení bylo úspěšně odesláno.';
             feedback.className = 'text-success';
@@ -507,6 +582,49 @@ async function sendReport() {
         btn.disabled = false;
         btn.innerHTML = originalText;
     }
+}
+
+function showMinecraftVerificationModal() {
+    const existing = document.getElementById('minecraft-verification-modal');
+    if (existing) {
+        existing.remove();
+    }
+
+    const modal = document.createElement('div');
+    modal.id = 'minecraft-verification-modal';
+    modal.className = 'verification-modal-backdrop';
+    modal.innerHTML = `
+        <div class="verification-modal" role="dialog" aria-modal="true" aria-labelledby="verification-title">
+            <button class="verification-close" type="button" aria-label="Zavrit">&times;</button>
+            <div class="verification-icon">
+                <i class="fas fa-link"></i>
+            </div>
+            <h3 id="verification-title">Nejdrive overte Minecraft ucet</h3>
+            <p class="verification-lead">
+                Stiznosti mohou posilat jen overeni hraci nebo clenove spravy serveru. Diky tomu admini vidi, ze zprava patri skutecnemu hraci na serveru.
+            </p>
+            <ol class="verification-steps">
+                <li><span>1</span><p>Pripojte se na Minecraft server pod svym nickem.</p></li>
+                <li><span>2</span><p>Ve hre napiste prikaz <strong>/webcode</strong>.</p></li>
+                <li><span>3</span><p>Server vam vypise sestimistny kod.</p></li>
+                <li><span>4</span><p>Vratte se na web, otevrete Dashboard a kod zadejte do pole pro pripojeni k serveru.</p></li>
+                <li><span>5</span><p>Po uspesnem overeni znovu otevrete hracske zobrazeni a stiznost odeslete.</p></li>
+            </ol>
+            <div class="verification-actions">
+                <button type="button" class="btn btn-primary" id="verification-ok">Rozumim</button>
+                <a class="btn btn-info" href="/dashboard">Otevrit Dashboard</a>
+            </div>
+        </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    const close = () => modal.remove();
+    modal.querySelector('.verification-close').addEventListener('click', close);
+    modal.querySelector('#verification-ok').addEventListener('click', close);
+    modal.addEventListener('click', event => {
+        if (event.target === modal) close();
+    });
 }
 
 // Detekce typu serveru a zobrazení příslušných sekcí
@@ -549,6 +667,7 @@ document.addEventListener('DOMContentLoaded', function () {
     updateStatus();
     loadNotices();
     initClientTools();
+    loadMinecraftProfile();
     manageServerComponents();
 
     // Event listener pro odeslání nahlášení

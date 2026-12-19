@@ -26,11 +26,18 @@ class PlayerAccessManager {
 
         this.setupEventListeners();
         await this.loadAccessCodes();
+        await this.loadMinecraftLinkConfig();
+        await this.loadMinecraftPlayers();
         
         // Zobrazit panel
         const playerAccessPanel = document.getElementById('player-access-management');
         if (playerAccessPanel) {
             playerAccessPanel.style.display = 'block';
+        }
+
+        const minecraftPanel = document.getElementById('minecraft-link-management');
+        if (minecraftPanel) {
+            minecraftPanel.style.display = 'block';
         }
     }
 
@@ -43,6 +50,121 @@ class PlayerAccessManager {
         if (generateBtn) {
             generateBtn.addEventListener('click', () => this.generateAccessCode());
         }
+
+        const regenerateMinecraftKeyBtn = document.getElementById('regenerate-minecraft-key-btn');
+        if (regenerateMinecraftKeyBtn) {
+            regenerateMinecraftKeyBtn.addEventListener('click', () => this.regenerateMinecraftKey());
+        }
+    }
+
+    async loadMinecraftLinkConfig() {
+        const configBox = document.getElementById('minecraft-plugin-config');
+        try {
+            const response = await fetch(`${API_ENDPOINTS.MINECRAFT_LINK_CONFIG}?server_id=${this.serverId}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+            const config = await response.json();
+            document.getElementById('minecraft-server-id').value = config.server_id;
+            document.getElementById('minecraft-web-url').value = config.web_url;
+            document.getElementById('minecraft-api-key').value = config.api_key;
+            if (configBox) {
+                configBox.textContent = [
+                    `web-url: "${config.web_url}"`,
+                    `server-id: ${config.server_id}`,
+                    `api-key: "${config.api_key}"`,
+                    'heartbeat-seconds: 60',
+                    'prompt-unlinked: true'
+                ].join('\n');
+            }
+        } catch (error) {
+            console.error('Chyba pri nacitani Minecraft konfigurace:', error);
+            if (configBox) {
+                configBox.textContent = `Nepodarilo se nacist konfiguraci: ${error.message}`;
+            }
+        }
+    }
+
+    async regenerateMinecraftKey() {
+        if (!confirm('Regenerovat plugin klic? Stary klic prestane fungovat a bude nutne upravit config pluginu.')) {
+            return;
+        }
+
+        const btn = document.getElementById('regenerate-minecraft-key-btn');
+        const originalText = btn.innerHTML;
+        try {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Generuji...';
+            const response = await fetch(API_ENDPOINTS.MINECRAFT_LINK_REGENERATE_KEY, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ server_id: this.serverId })
+            });
+            const result = await response.json();
+            if (!result.success) throw new Error(result.error || 'Neznama chyba');
+
+            await this.loadMinecraftLinkConfig();
+            eventBus.emit(EVENTS.NOTIFICATION_SHOW, {
+                type: 'success',
+                message: 'Minecraft plugin klic byl regenerovan'
+            });
+        } catch (error) {
+            console.error('Chyba pri regeneraci Minecraft klice:', error);
+            eventBus.emit(EVENTS.NOTIFICATION_SHOW, {
+                type: 'error',
+                message: `Chyba pri regeneraci klice: ${error.message}`
+            });
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = originalText;
+        }
+    }
+
+    async loadMinecraftPlayers() {
+        const list = document.getElementById('minecraft-players-list');
+        if (!list) return;
+
+        try {
+            const response = await fetch(`${API_ENDPOINTS.MINECRAFT_PLAYERS}?server_id=${this.serverId}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const players = await response.json();
+
+            if (players.length === 0) {
+                list.innerHTML = '<div class="reports-empty"><i class="fas fa-user-check"></i>Zatim neni overeny zadny Minecraft hrac.</div>';
+                return;
+            }
+
+            list.innerHTML = players.map(player => {
+                const minecraftName = this.escapeHtml(player.minecraft_name);
+                const webUsername = this.escapeHtml(player.web_username);
+                const lastSeen = player.last_seen_at ? new Date(player.last_seen_at).toLocaleString('cs-CZ') : '-';
+                const verifiedAt = player.verified_at ? new Date(player.verified_at).toLocaleString('cs-CZ') : '-';
+                const statusClass = player.is_online ? 'minecraft-online' : 'minecraft-offline';
+                const statusText = player.is_online ? 'Online' : 'Offline';
+                return `
+                    <div class="minecraft-player-item">
+                        <div>
+                            <strong>${minecraftName}</strong>
+                            <span class="minecraft-player-status ${statusClass}">${statusText}</span>
+                            <div class="player-report-meta">
+                                <span>Web: ${webUsername}</span>
+                                <span>Overen: ${verifiedAt}</span>
+                                <span>Naposledy: ${lastSeen}</span>
+                            </div>
+                        </div>
+                        <div class="minecraft-playtime">${player.total_playtime_label}</div>
+                    </div>
+                `;
+            }).join('');
+        } catch (error) {
+            console.error('Chyba pri nacitani Minecraft hracu:', error);
+            list.innerHTML = `<div class="alert alert-danger">Nepodarilo se nacist hrace: ${error.message}</div>`;
+        }
+    }
+
+    escapeHtml(value) {
+        const div = document.createElement('div');
+        div.textContent = value || '';
+        return div.innerHTML;
     }
 
     /**

@@ -12,13 +12,13 @@
   <section id="join-server" class="join-server-section">
     <h2><i class="fas fa-user-plus"></i> Připojit se k serveru</h2>
     <div class="join-server-card">
-      <input type="text" id="access-code-input" placeholder="Zadejte přístupový kód"
+      <input type="text" id="access-code-input" placeholder="Zadejte pristupovy nebo Minecraft kod"
              maxlength="12" class="form-control" style="text-transform: uppercase;">
       <button id="join-server-btn" class="btn btn-success">
         <i class="fas fa-sign-in-alt"></i> Připojit se
       </button>
     </div>
-    <small class="text-muted">Zadejte přístupový kód, který vám poskytl administrátor serveru.</small>
+    <small class="text-muted">Zadejte kod od administratora nebo kod vytvoreny prikazem /webcode ve hre.</small>
   </section>
 
   <!-- Seznam serverů -->
@@ -36,6 +36,8 @@
               <span class="owner-badge">Vlastník</span>
             {% elif server.role == 'admin' %}
               <span class="admin-badge">Admin</span>
+            {% elif server.role == 'superadmin' %}
+              <span class="admin-badge">Superadmin</span>
             {% elif server.role == 'player' %}
               <span class="player-badge">Hráč</span>
             {% endif %}
@@ -54,11 +56,11 @@
         </div>
         
         <div class="server-actions">
-          {% if server.role in ['owner', 'admin'] %}
+          {% if server.can_manage %}
           <a href="{{ url_for('server_panel', server_id=server.id) }}" class="button small">
             <i class="fas fa-cog"></i> Spravovat
           </a>
-          {% elif server.role == 'player' %}
+          {% elif server.can_player_view %}
           <a href="{{ url_for('player_view.player_view', server_id=server.id) }}" class="button small">
             <i class="fas fa-info-circle"></i> Info serveru
           </a>

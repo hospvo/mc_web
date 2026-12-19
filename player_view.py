@@ -4,6 +4,17 @@ from models import Server, PlayerServerAccess, PlayerNotice
 
 player_api = Blueprint("player_view", __name__)
 
+def can_view_server_as_player(server):
+    return (
+        server.owner_id == current_user.id
+        or current_user in server.admins
+        or getattr(current_user, "is_superadmin", False)
+        or PlayerServerAccess.query.filter_by(
+            user_id=current_user.id,
+            server_id=server.id
+        ).first() is not None
+    )
+
 @player_api.route("/server/<int:server_id>/player")
 @login_required
 def player_view(server_id):
@@ -11,13 +22,15 @@ def player_view(server_id):
     server = Server.query.get_or_404(server_id)
 
     # Ověření přístupu
-    access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id, server_id=server.id
-    ).first()
-    if not access:
+    if not can_view_server_as_player(server):
         abort(403)
 
-    return render_template("server_panel_player.html", server=server)
+    can_manage = (
+        server.owner_id == current_user.id
+        or current_user in server.admins
+        or getattr(current_user, "is_superadmin", False)
+    )
+    return render_template("server_panel_player.html", server=server, can_manage=can_manage)
 
 
 # -----------------------------
@@ -29,10 +42,7 @@ def get_player_notices():
     server_id = request.args.get("server_id", type=int)
     server = Server.query.get_or_404(server_id)
 
-    access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id, server_id=server.id
-    ).first()
-    if not access:
+    if not can_view_server_as_player(server):
         abort(403)
 
     notices = PlayerNotice.query.filter_by(
@@ -61,10 +71,7 @@ def get_installed_mods():
     server_id = request.args.get("server_id", type=int)
     server = Server.query.get_or_404(server_id)
 
-    access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id, server_id=server.id
-    ).first()
-    if not access:
+    if not can_view_server_as_player(server):
         abort(403)
 
     mods = server.mods.filter_by(is_active=True).all()

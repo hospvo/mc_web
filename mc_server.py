@@ -5,14 +5,15 @@ import shutil
 import secrets
 import string
 import signal
+import uuid as uuid_lib
 from datetime import datetime, timedelta
 import time
 import threading
 from flask import Blueprint, request, jsonify, current_app, abort, send_file, redirect
 from flask_login import login_required, current_user
-from models import db, User, Plugin, Server, PluginConfig, PluginUpdateLog, server_plugins, PlayerAccessCode, PlayerServerAccess, PlayerNotice,  Mod, ModPack
+from models import db, User, Plugin, Server, PluginConfig, PluginUpdateLog, server_plugins, PlayerAccessCode, PlayerServerAccess, PlayerNotice, PlayerReport,  Mod, ModPack, MinecraftLinkCode, MinecraftPlayerIdentity, MinecraftPlaySession
 from plugin_instaler_modrinth import extract_slug_from_url, get_modrinth_plugin_info, get_download_url, handle_web_request
-from port_manager import ensure_ports_open, ensure_ports_closed
+from port_manager import ensure_ports_open, ensure_ports_closed, detect_unexpected_listening_ports
 import requests
 from ansi2html import Ansi2HTMLConverter
 import yaml
@@ -33,6 +34,23 @@ JAVA_EXECUTABLE = MINECRAFT_JAVA_PATH or "java"
 #seznam aktuálně využitých jader
 USED_CPU = []
 total_cores = psutil.cpu_count(logical=True)  # fyzická jádra, nebo True pro logická
+
+
+PSUTIL_PROCESS_ERRORS = (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError)
+
+
+def _safe_process_cmdline(proc):
+    try:
+        return proc.cmdline() or []
+    except PSUTIL_PROCESS_ERRORS:
+        return []
+
+
+def _safe_process_name(proc):
+    try:
+        return proc.name() or ""
+    except PSUTIL_PROCESS_ERRORS:
+        return ""
 
 
 
@@ -80,6 +98,144 @@ def user_can_manage_server(server):
         or current_user in server.admins
         or getattr(current_user, "is_superadmin", False)
     )
+
+
+def user_can_view_player_server(server):
+    return (
+        user_can_manage_server(server)
+        or PlayerServerAccess.query.filter_by(
+            user_id=current_user.id,
+            server_id=server.id,
+        ).first() is not None
+    )
+
+
+def user_can_view_player_server_id(server_id):
+    server = Server.query.get(server_id)
+    return server is not None and user_can_view_player_server(server)
+
+
+def _format_playtime(seconds):
+    seconds = int(seconds or 0)
+    hours, remainder = divmod(seconds, 3600)
+    minutes, _ = divmod(remainder, 60)
+    if hours:
+        return f"{hours} h {minutes} min"
+    return f"{minutes} min"
+
+
+def _minecraft_json_error(message, status=400):
+    return jsonify({'success': False, 'error': message}), status
+
+
+def _normalize_minecraft_uuid(raw_uuid):
+    if not raw_uuid:
+        return None
+    try:
+        return str(uuid_lib.UUID(str(raw_uuid)))
+    except ValueError:
+        return None
+
+
+def _get_minecraft_server_from_request(data):
+    server_id = data.get('server_id') if data else None
+    api_key = request.headers.get('X-MC-Server-Key', '')
+    if not server_id:
+        return None, _minecraft_json_error('Missing server_id', 400)
+
+    server = Server.query.get(server_id)
+    if not server:
+        return None, _minecraft_json_error('Server not found', 404)
+    if not server.plugin_api_key:
+        return None, _minecraft_json_error('Minecraft plugin access is not configured for this server', 403)
+    if not api_key or not secrets.compare_digest(api_key, server.plugin_api_key):
+        return None, _minecraft_json_error('Invalid Minecraft plugin key', 403)
+    return server, None
+
+
+def _generate_unique_link_code():
+    alphabet = string.ascii_uppercase + string.digits
+    while True:
+        code = ''.join(secrets.choice(alphabet) for _ in range(6))
+        web_code_exists = PlayerAccessCode.query.filter_by(access_code=code).first()
+        mc_code_exists = MinecraftLinkCode.query.filter_by(link_code=code).first()
+        if not web_code_exists and not mc_code_exists:
+            return code
+
+
+def _add_playtime_delta(identity, now, max_seconds=None):
+    if not identity.is_online or not identity.last_seen_at:
+        return 0
+
+    delta = int((now - identity.last_seen_at).total_seconds())
+    if delta <= 0:
+        return 0
+    if max_seconds is not None and delta > max_seconds:
+        delta = max_seconds
+
+    identity.total_playtime_seconds = (identity.total_playtime_seconds or 0) + delta
+    open_session = MinecraftPlaySession.query.filter_by(
+        identity_id=identity.id,
+        ended_at=None,
+    ).order_by(MinecraftPlaySession.started_at.desc()).first()
+    if open_session:
+        open_session.duration_seconds = (open_session.duration_seconds or 0) + delta
+    return delta
+
+
+def _ensure_open_minecraft_session(identity, minecraft_name, now):
+    if minecraft_name:
+        identity.minecraft_name = minecraft_name
+
+    if identity.is_online:
+        _add_playtime_delta(identity, now, max_seconds=180)
+
+    identity.is_online = True
+    identity.last_seen_at = now
+    if not identity.current_session_started_at:
+        identity.current_session_started_at = now
+        db.session.add(MinecraftPlaySession(identity=identity, started_at=now))
+
+
+def _close_minecraft_session(identity, now):
+    _add_playtime_delta(identity, now)
+    identity.last_seen_at = now
+    identity.is_online = False
+    identity.current_session_started_at = None
+
+    open_session = MinecraftPlaySession.query.filter_by(
+        identity_id=identity.id,
+        ended_at=None,
+    ).order_by(MinecraftPlaySession.started_at.desc()).first()
+    if open_session:
+        open_session.ended_at = now
+
+
+def _mark_stale_minecraft_players_offline(server_id=None, timeout_seconds=180):
+    cutoff = datetime.utcnow() - timedelta(seconds=timeout_seconds)
+    query = MinecraftPlayerIdentity.query.filter(
+        MinecraftPlayerIdentity.is_online == True,
+        MinecraftPlayerIdentity.last_seen_at.isnot(None),
+        MinecraftPlayerIdentity.last_seen_at < cutoff,
+    )
+    if server_id is not None:
+        query = query.filter(MinecraftPlayerIdentity.server_id == server_id)
+
+    changed = False
+    for identity in query.all():
+        end_time = identity.last_seen_at + timedelta(seconds=timeout_seconds)
+        _close_minecraft_session(identity, end_time)
+        changed = True
+
+    if changed:
+        db.session.commit()
+
+
+def _user_has_verified_minecraft_identity(server_id, user_id):
+    return MinecraftPlayerIdentity.query.filter_by(
+        server_id=server_id,
+        user_id=user_id,
+    ).first() is not None
 
 
 def get_server_properties_path(server_id):
@@ -192,6 +348,8 @@ class ServerInstance:
         self.console_output = []
         self.lock = threading.Lock()      # Pro thread-safe operace
         self.assigned_cores = []
+        self.port_audit_done = False
+        self.expected_ports = set()
         
     def add_output_line(self, line):
         with self.lock:
@@ -228,6 +386,8 @@ class ServerInstance:
         self.release_cores()
         self.psutil_proc = None
         self.process = None
+        self.port_audit_done = False
+        self.expected_ports = set()
         
 class ServerManager:
     """Třída pro správu všech server instancí"""
@@ -619,16 +779,15 @@ def get_server_status(server_id):
 
     # Funkce pro rozpoznání Forge procesu
     def is_forge_process(proc, jar_name):
-        try:
-            cmdline = ' '.join(proc.cmdline()) if proc.cmdline() else ''
-            return (
-                'java' in proc.name().lower()
-                and (jar_name in cmdline
-                     or 'forge' in cmdline.lower()
-                     or any(f.endswith('.jar') and 'forge' in f.lower() for f in proc.cmdline()))
-            )
-        except Exception:
-            return False
+        cmdline_list = _safe_process_cmdline(proc)
+        cmdline = ' '.join(cmdline_list)
+        process_name = _safe_process_name(proc).lower()
+        return (
+            'java' in process_name
+            and (jar_name in cmdline
+                 or 'forge' in cmdline.lower()
+                 or any(f.endswith('.jar') and 'forge' in f.lower() for f in cmdline_list))
+        )
 
     # --- 1) Zkontrolovat náš manager ---
     instance = server_manager.get_instance(server_id)
@@ -652,7 +811,7 @@ def get_server_status(server_id):
                     'build_type': build_type,
                     'assigned_cores': instance.get_assigned_cores()
                 }
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except PSUTIL_PROCESS_ERRORS:
             # proces už neběží
             print(f"Proces serveru {server_id} již neběží, provádím cleanup")
             instance.cleanup()
@@ -664,8 +823,8 @@ def get_server_status(server_id):
             parent = psutil.Process(instance.process.pid)
             for child in parent.children(recursive=True):
                 try:
-                    cmdline = ' '.join(child.cmdline())
-                    if jar_name in cmdline or 'java' in child.name().lower():
+                    cmdline = ' '.join(_safe_process_cmdline(child))
+                    if jar_name in cmdline or 'java' in _safe_process_name(child).lower():
                         instance.psutil_proc = child
                         mem = child.memory_info()
                         cpu = child.cpu_percent(interval=0.1)
@@ -681,15 +840,15 @@ def get_server_status(server_id):
                             'build_type': build_type,
                             'assigned_cores': instance.get_assigned_cores()
                         }
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                except PSUTIL_PROCESS_ERRORS:
                     continue
         except Exception as e:
             print(f"Chyba při hledání procesu: {e}")
 
     # --- 2) Fallback: hledat v systému podle jar_name ---
-    for proc in psutil.process_iter(['pid', 'name', 'cmdline', 'create_time']):
+    for proc in psutil.process_iter(['pid', 'name', 'create_time']):
         try:
-            cmdline = proc.info.get('cmdline') or []
+            cmdline = _safe_process_cmdline(proc)
             cmdline_str = ' '.join(cmdline) if isinstance(cmdline, (list, tuple)) else str(cmdline)
 
             if (build_type == "FORGE" and is_forge_process(proc, jar_name)) or \
@@ -711,7 +870,7 @@ def get_server_status(server_id):
                     'build_type': build_type,
                     'assigned_cores': instance.get_assigned_cores()
                 }
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except PSUTIL_PROCESS_ERRORS:
             continue
 
     # --- 3) Pokud nic neběží ---
@@ -888,11 +1047,11 @@ def start_server(server_id):
             parent = psutil.Process(process.pid)
             for child in parent.children(recursive=True):
                 try:
-                    cmdline = ' '.join(child.cmdline())
-                    if paths['server_jar'] in cmdline or 'java' in child.name().lower():
+                    cmdline = ' '.join(_safe_process_cmdline(child))
+                    if paths['server_jar'] in cmdline or 'java' in _safe_process_name(child).lower():
                         psutil_proc = child
                         break
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                except PSUTIL_PROCESS_ERRORS:
                     continue
             
             # Fallback na rodičovský proces
@@ -932,6 +1091,9 @@ def start_server(server_id):
         # Uložení referencí
         instance.process = process
         instance.psutil_proc = psutil_proc
+        instance.expected_ports = {server.server_port}
+        if server.query_port:
+            instance.expected_ports.add(server.query_port)
         instance.set_assigned_cores(free_cores)
 
         # Start čtení konzole
@@ -950,7 +1112,26 @@ def start_server(server_id):
         instance.cleanup()
         return False
 
-    
+
+def audit_server_ports(server_id, process_id):
+    """Warn when a running server opens ports outside its assigned pair."""
+    time.sleep(5)
+    instance = server_manager.get_instance(server_id)
+    unexpected_ports = detect_unexpected_listening_ports(process_id, instance.expected_ports)
+    if not unexpected_ports:
+        return
+
+    port_list = ", ".join(
+        f"{item['port']}/{item['protocol']}" for item in unexpected_ports
+    )
+    message = (
+        f"[PORT AUDIT] Server {server_id} posloucha i na neocekavanych portech: "
+        f"{port_list}. Firewall se pro ne automaticky neotevrel."
+    )
+    print(message)
+    instance.add_output_line(message)
+
+
 def read_console_output(server_id, process):
     """Read console output for a specific server"""
     instance = server_manager.get_instance(server_id)
@@ -962,6 +1143,13 @@ def read_console_output(server_id, process):
                 
                 if "Done" in line:  # Server started successfully
                     print(f"Server {server_id} started successfully: {line.strip()}")
+                    if not instance.port_audit_done:
+                        instance.port_audit_done = True
+                        threading.Thread(
+                            target=audit_server_ports,
+                            args=(server_id, process.pid),
+                            daemon=True
+                        ).start()
     except Exception as e:
         print(f"Chyba při čtení konzole serveru {server_id}: {e}")
     finally:
@@ -1653,6 +1841,60 @@ def remove_server_admin():
     return jsonify({'success': True})
 
 
+@server_api.route('/api/server/player-reports', methods=['GET'])
+@login_required
+def get_player_reports():
+    server_id = request.args.get('server_id', type=int)
+    if not server_id:
+        return jsonify({'error': 'Missing server_id'}), 400
+
+    server = Server.query.get_or_404(server_id)
+    if server.owner_id != current_user.id and current_user not in server.admins:
+        abort(403)
+
+    reports = PlayerReport.query.filter_by(server_id=server_id).order_by(
+        PlayerReport.created_at.desc()
+    ).all()
+
+    return jsonify([{
+        'id': report.id,
+        'message': report.message,
+        'status': report.status,
+        'author': report.author.username,
+        'author_email': report.author.email,
+        'created_at': report.created_at.strftime('%d.%m.%Y %H:%M'),
+        'updated_at': report.updated_at.strftime('%d.%m.%Y %H:%M') if report.updated_at else None
+    } for report in reports])
+
+
+@server_api.route('/api/server/player-reports/<int:report_id>', methods=['PATCH', 'DELETE'])
+@login_required
+def manage_player_report(report_id):
+    report = PlayerReport.query.get_or_404(report_id)
+    server = report.server
+
+    if server.owner_id != current_user.id and current_user not in server.admins:
+        abort(403)
+
+    if request.method == 'DELETE':
+        db.session.delete(report)
+        db.session.commit()
+        return jsonify({'success': True, 'message': 'Nahlášení bylo smazáno'})
+
+    data = request.get_json() or {}
+    status = data.get('status')
+    allowed_statuses = {'open', 'in_progress', 'resolved'}
+
+    if status not in allowed_statuses:
+        return jsonify({'success': False, 'error': 'Neplatný stav nahlášení'}), 400
+
+    report.status = status
+    report.updated_at = datetime.utcnow()
+    db.session.commit()
+
+    return jsonify({'success': True, 'message': 'Stav nahlášení byl upraven'})
+
+
 @server_api.route('/api/server/build-type')
 @login_required
 def get_server_build_type():
@@ -1991,13 +2233,89 @@ def revoke_player_access_code():
     
     return jsonify({'success': True})
 
+def claim_minecraft_link_code(link_code):
+    pending_code = MinecraftLinkCode.query.filter_by(link_code=link_code).first()
+    if not pending_code:
+        return None
+
+    now = datetime.utcnow()
+    if not pending_code.is_active or pending_code.used_at:
+        return jsonify({'success': False, 'error': 'Minecraft kód již není platný'})
+    if pending_code.expires_at and pending_code.expires_at < now:
+        pending_code.is_active = False
+        db.session.commit()
+        return jsonify({'success': False, 'error': 'Minecraft kód vypršel'})
+
+    server = pending_code.server
+    existing_uuid_identity = MinecraftPlayerIdentity.query.filter_by(
+        server_id=server.id,
+        minecraft_uuid=pending_code.minecraft_uuid,
+    ).first()
+    if existing_uuid_identity and existing_uuid_identity.user_id != current_user.id:
+        return jsonify({'success': False, 'error': 'Tento Minecraft účet je už propojený s jiným webovým účtem.'})
+
+    existing_user_identity = MinecraftPlayerIdentity.query.filter_by(
+        server_id=server.id,
+        user_id=current_user.id,
+    ).first()
+    if existing_user_identity and existing_user_identity.minecraft_uuid != pending_code.minecraft_uuid:
+        return jsonify({'success': False, 'error': 'Váš webový účet už má na tomto serveru propojený jiný Minecraft nick.'})
+
+    has_web_role = user_can_manage_server(server)
+    existing_access = PlayerServerAccess.query.filter_by(
+        user_id=current_user.id,
+        server_id=server.id,
+    ).first()
+
+    if not has_web_role and not existing_access:
+        db.session.add(PlayerServerAccess(
+            user_id=current_user.id,
+            server_id=server.id,
+            access_code_id=None,
+        ))
+
+    identity = existing_uuid_identity or existing_user_identity
+    if identity:
+        _ensure_open_minecraft_session(identity, pending_code.minecraft_name, now)
+        identity.minecraft_name = pending_code.minecraft_name
+        identity.verified_at = now
+    else:
+        identity = MinecraftPlayerIdentity(
+            user_id=current_user.id,
+            server_id=server.id,
+            minecraft_uuid=pending_code.minecraft_uuid,
+            minecraft_name=pending_code.minecraft_name,
+            verified_at=now,
+            last_seen_at=now,
+            current_session_started_at=now,
+            is_online=True,
+        )
+        db.session.add(identity)
+        db.session.flush()
+        db.session.add(MinecraftPlaySession(identity=identity, started_at=now))
+
+    pending_code.is_active = False
+    pending_code.used_at = now
+    db.session.commit()
+
+    return jsonify({
+        'success': True,
+        'server_name': server.name,
+        'server_id': server.id,
+        'minecraft_name': identity.minecraft_name,
+        'verified_minecraft': True,
+    })
+
 @server_api.route('/api/player/join-with-code', methods=['POST'])
 @login_required
 def join_server_with_code():
-    access_code_str = request.json.get('access_code')
+    access_code_str = request.json.get('access_code', '').strip().upper()
     
     access_code = PlayerAccessCode.query.filter_by(access_code=access_code_str).first()
     if not access_code:
+        minecraft_result = claim_minecraft_link_code(access_code_str)
+        if minecraft_result:
+            return minecraft_result
         return jsonify({'success': False, 'error': 'Neplatný přístupový kód'})
     
     # Kontrola platnosti kódu
@@ -2047,12 +2365,237 @@ def check_player_access():
     """Zkontroluje, zda má uživatel přístup k serveru jako hráč"""
     server_id = request.args.get('server_id')
     
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
+    has_access = user_can_view_player_server_id(server_id)
     
     return jsonify({'has_player_access': has_access})
+
+@server_api.route('/api/server/minecraft-link/config')
+@login_required
+def minecraft_link_config():
+    server_id = request.args.get('server_id', type=int)
+    server = Server.query.get_or_404(server_id)
+    if not user_can_manage_server(server):
+        abort(403)
+
+    server.ensure_plugin_api_key()
+    db.session.commit()
+
+    return jsonify({
+        'server_id': server.id,
+        'server_name': server.name,
+        'api_key': server.plugin_api_key,
+        'web_url': request.host_url.rstrip('/'),
+    })
+
+
+@server_api.route('/api/server/minecraft-link/regenerate-key', methods=['POST'])
+@login_required
+def regenerate_minecraft_link_key():
+    data = request.get_json(silent=True) or {}
+    server = Server.query.get_or_404(data.get('server_id'))
+    if not user_can_manage_server(server):
+        abort(403)
+
+    server.plugin_api_key = secrets.token_urlsafe(32)
+    db.session.commit()
+    return jsonify({'success': True, 'api_key': server.plugin_api_key})
+
+
+@server_api.route('/api/server/minecraft-players')
+@login_required
+def list_minecraft_players():
+    server_id = request.args.get('server_id', type=int)
+    server = Server.query.get_or_404(server_id)
+    if not user_can_manage_server(server):
+        abort(403)
+
+    _mark_stale_minecraft_players_offline(server.id)
+
+    identities = MinecraftPlayerIdentity.query.filter_by(server_id=server.id).order_by(
+        MinecraftPlayerIdentity.is_online.desc(),
+        MinecraftPlayerIdentity.last_seen_at.desc(),
+        MinecraftPlayerIdentity.minecraft_name.asc(),
+    ).all()
+
+    return jsonify([{
+        'id': identity.id,
+        'web_username': identity.user.username,
+        'minecraft_uuid': identity.minecraft_uuid,
+        'minecraft_name': identity.minecraft_name,
+        'verified_at': identity.verified_at.isoformat() if identity.verified_at else None,
+        'last_seen_at': identity.last_seen_at.isoformat() if identity.last_seen_at else None,
+        'total_playtime_seconds': identity.total_playtime_seconds or 0,
+        'total_playtime_label': _format_playtime(identity.total_playtime_seconds),
+        'is_online': identity.is_online,
+    } for identity in identities])
+
+
+@server_api.route('/api/player/minecraft-profile')
+@login_required
+def player_minecraft_profile():
+    server_id = request.args.get('server_id', type=int)
+    server = Server.query.get_or_404(server_id)
+    if not user_can_view_player_server(server):
+        abort(403)
+
+    _mark_stale_minecraft_players_offline(server.id)
+    can_send_report = user_can_manage_server(server)
+
+    identity = MinecraftPlayerIdentity.query.filter_by(
+        server_id=server.id,
+        user_id=current_user.id,
+    ).first()
+    if not identity:
+        return jsonify({
+            'verified': False,
+            'can_send_report': can_send_report,
+        })
+
+    return jsonify({
+        'verified': True,
+        'can_send_report': True,
+        'minecraft_uuid': identity.minecraft_uuid,
+        'minecraft_name': identity.minecraft_name,
+        'verified_at': identity.verified_at.isoformat() if identity.verified_at else None,
+        'last_seen_at': identity.last_seen_at.isoformat() if identity.last_seen_at else None,
+        'total_playtime_seconds': identity.total_playtime_seconds or 0,
+        'total_playtime_label': _format_playtime(identity.total_playtime_seconds),
+        'is_online': identity.is_online,
+    })
+
+
+@server_api.route('/api/minecraft/link-code', methods=['POST'])
+def create_minecraft_link_code():
+    data = request.get_json(silent=True) or {}
+    server, error_response = _get_minecraft_server_from_request(data)
+    if error_response:
+        return error_response
+
+    minecraft_uuid = _normalize_minecraft_uuid(data.get('minecraft_uuid'))
+    minecraft_name = str(data.get('minecraft_name', '')).strip()[:32]
+    if not minecraft_uuid or not minecraft_name:
+        return _minecraft_json_error('Missing or invalid Minecraft player identity', 400)
+
+    existing_identity = MinecraftPlayerIdentity.query.filter_by(
+        server_id=server.id,
+        minecraft_uuid=minecraft_uuid,
+    ).first()
+    if existing_identity:
+        existing_identity.minecraft_name = minecraft_name
+        db.session.commit()
+        return jsonify({
+            'success': True,
+            'already_verified': True,
+            'minecraft_name': existing_identity.minecraft_name,
+            'web_username': existing_identity.user.username,
+            'total_playtime_seconds': existing_identity.total_playtime_seconds or 0,
+        })
+
+    MinecraftLinkCode.query.filter_by(
+        server_id=server.id,
+        minecraft_uuid=minecraft_uuid,
+        is_active=True,
+    ).update({'is_active': False})
+
+    link_code = MinecraftLinkCode(
+        server_id=server.id,
+        link_code=_generate_unique_link_code(),
+        minecraft_uuid=minecraft_uuid,
+        minecraft_name=minecraft_name,
+        expires_at=datetime.utcnow() + timedelta(minutes=15),
+    )
+    db.session.add(link_code)
+    db.session.commit()
+
+    return jsonify({
+        'success': True,
+        'code': link_code.link_code,
+        'expires_at': link_code.expires_at.isoformat(),
+        'expires_minutes': 15,
+    })
+
+
+@server_api.route('/api/minecraft/session/start', methods=['POST'])
+def minecraft_session_start():
+    data = request.get_json(silent=True) or {}
+    server, error_response = _get_minecraft_server_from_request(data)
+    if error_response:
+        return error_response
+
+    minecraft_uuid = _normalize_minecraft_uuid(data.get('minecraft_uuid'))
+    minecraft_name = str(data.get('minecraft_name', '')).strip()[:32]
+    if not minecraft_uuid or not minecraft_name:
+        return _minecraft_json_error('Missing or invalid Minecraft player identity', 400)
+
+    identity = MinecraftPlayerIdentity.query.filter_by(
+        server_id=server.id,
+        minecraft_uuid=minecraft_uuid,
+    ).first()
+    if not identity:
+        return jsonify({'success': True, 'linked': False})
+
+    now = datetime.utcnow()
+    _ensure_open_minecraft_session(identity, minecraft_name, now)
+
+    db.session.commit()
+    return jsonify({
+        'success': True,
+        'linked': True,
+        'web_username': identity.user.username,
+        'total_playtime_seconds': identity.total_playtime_seconds or 0,
+    })
+
+
+@server_api.route('/api/minecraft/session/heartbeat', methods=['POST'])
+def minecraft_session_heartbeat():
+    data = request.get_json(silent=True) or {}
+    server, error_response = _get_minecraft_server_from_request(data)
+    if error_response:
+        return error_response
+
+    minecraft_uuid = _normalize_minecraft_uuid(data.get('minecraft_uuid'))
+    identity = MinecraftPlayerIdentity.query.filter_by(
+        server_id=server.id,
+        minecraft_uuid=minecraft_uuid,
+    ).first()
+    if not identity:
+        return jsonify({'success': True, 'linked': False})
+
+    now = datetime.utcnow()
+    _ensure_open_minecraft_session(identity, None, now)
+
+    db.session.commit()
+    return jsonify({
+        'success': True,
+        'linked': True,
+        'total_playtime_seconds': identity.total_playtime_seconds or 0,
+    })
+
+
+@server_api.route('/api/minecraft/session/end', methods=['POST'])
+def minecraft_session_end():
+    data = request.get_json(silent=True) or {}
+    server, error_response = _get_minecraft_server_from_request(data)
+    if error_response:
+        return error_response
+
+    minecraft_uuid = _normalize_minecraft_uuid(data.get('minecraft_uuid'))
+    identity = MinecraftPlayerIdentity.query.filter_by(
+        server_id=server.id,
+        minecraft_uuid=minecraft_uuid,
+    ).first()
+    if not identity:
+        return jsonify({'success': True, 'linked': False})
+
+    now = datetime.utcnow()
+    _close_minecraft_session(identity, now)
+
+    db.session.commit()
+    return jsonify({
+        'success': True,
+        'linked': True,
+        'total_playtime_seconds': identity.total_playtime_seconds or 0,
+    })
 
 
 def is_mod_server(server):
@@ -2083,12 +2626,7 @@ def player_server_info():
         return jsonify({'error': 'Missing server_id'}), 400
 
     # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server_id(server_id):
         return jsonify({'error': 'No access to this server'}), 403
 
     server = Server.query.get(server_id)
@@ -2110,12 +2648,7 @@ def player_server_status():
         return jsonify({'error': 'Missing server_id'}), 400
     
     # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server_id(server_id):
         return jsonify({'error': 'No access to this server'}), 403
     
     status = get_server_status(server_id)
@@ -2139,12 +2672,7 @@ def player_notices():
         return jsonify({'error': 'Chybí server_id'}), 400
     
     # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server_id(server_id):
         return jsonify({'error': 'No access to this server'}), 403
     
     # Hráči vidí pouze aktivní oznámení
@@ -2175,12 +2703,7 @@ def player_installed_mods():
         return jsonify({'error': 'Missing server_id'}), 400
 
     # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server_id(server_id):
         return jsonify({'error': 'No access to this server'}), 403
 
     server = Server.query.get_or_404(server_id)
@@ -2211,12 +2734,7 @@ def player_download_client_pack():
         return jsonify({'error': 'Missing server_id'}), 400
 
     # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server_id(server_id):
         return jsonify({'error': 'No access to this server'}), 403
 
     server = Server.query.get_or_404(server_id)
@@ -2235,12 +2753,7 @@ def player_list_modpacks():
         return jsonify({'error': 'Chybí server_id'}), 400
     
     # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server_id(server_id):
         return jsonify({'error': 'No access to this server'}), 403
     
     server = Server.query.get_or_404(server_id)
@@ -2274,13 +2787,7 @@ def player_download_modpack(pack_id):
     modpack = ModPack.query.get_or_404(pack_id)
     server = modpack.server
     
-    # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server.id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server(server):
         abort(403)
     
     if not os.path.exists(modpack.file_path):
@@ -2309,12 +2816,7 @@ def player_server_build_type():
         return jsonify({'error': 'Missing server_id'}), 400
     
     # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server_id(server_id):
         return jsonify({'error': 'No access to this server'}), 403
     
     server = Server.query.get_or_404(server_id)
@@ -2330,31 +2832,46 @@ def player_server_build_type():
 @login_required
 def player_report():
     """Odeslání nahlášení od hráče"""
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     server_id = data.get('server_id')
-    message = data.get('message')
+    message = (data.get('message') or '').strip()
     
     if not server_id or not message:
         return jsonify({'success': False, 'error': 'Chybí povinné údaje'}), 400
     
     # Kontrola přístupu hráče
-    has_access = PlayerServerAccess.query.filter_by(
-        user_id=current_user.id,
-        server_id=server_id
-    ).first() is not None
-    
-    if not has_access:
+    if not user_can_view_player_server_id(server_id):
         return jsonify({'success': False, 'error': 'No access to this server'}), 403
+
+    server = Server.query.get_or_404(server_id)
+    can_send_report = (
+        user_can_manage_server(server)
+        or _user_has_verified_minecraft_identity(server_id, current_user.id)
+    )
+    if not can_send_report:
+        return jsonify({
+            'success': False,
+            'error': 'Pro odeslání stížnosti je potřeba ověřit Minecraft účet.',
+            'code': 'verification_required',
+        }), 403
     
     try:
-        # Zde můžeš implementovat odeslání nahlášení (email, notifikace, uložení do DB)
-        # Prozatím vrátíme success
-        print(f"Nahlášení od hráče {current_user.username} pro server {server_id}: {message}")
+        report = PlayerReport(
+            server_id=server_id,
+            author_id=current_user.id,
+            message=message,
+            status='open',
+            created_at=datetime.utcnow()
+        )
+        db.session.add(report)
+        db.session.commit()
         
         return jsonify({
             'success': True, 
-            'message': 'Nahlášení bylo úspěšně odesláno administrátorům'
+            'message': 'Nahlášení bylo úspěšně odesláno administrátorům',
+            'report_id': report.id
         })
         
     except Exception as e:
+        db.session.rollback()
         return jsonify({'success': False, 'error': str(e)}), 500

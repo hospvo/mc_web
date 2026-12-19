@@ -12,6 +12,7 @@ import { API_ENDPOINTS } from './core/constants.js';
 import { playerAccessManager } from './modules/player-access.js';
 import { adminManager } from './modules/admin.js';
 import { propertiesManager } from './modules/properties.js';
+import { playerReportsManager } from './modules/player-reports.js';
 
 class ServerPanel {
     constructor() {
@@ -201,6 +202,12 @@ class ServerPanel {
         if (document.getElementById('player-access-management')) {
             modulePromises.push(playerAccessManager.init());
             this.modules.push(playerAccessManager);
+        }
+
+        // Player reports manager
+        if (document.getElementById('player-reports-management')) {
+            modulePromises.push(playerReportsManager.init());
+            this.modules.push(playerReportsManager);
         }
 
         // Admin manager

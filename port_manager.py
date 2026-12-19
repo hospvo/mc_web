@@ -2,7 +2,8 @@
 import subprocess
 import sys
 import miniupnpc
-from typing import Tuple, Optional
+import psutil
+from typing import Tuple, Optional, List, Dict, Set
 
 def open_upnp_ports(server_port: int, query_port: Optional[int] = None) -> bool:
     """Otevře porty přes UPnP. Vrací True při úspěchu alespoň jednoho portu."""
@@ -76,18 +77,44 @@ def open_windows_firewall_ports(server_port: int, query_port: Optional[int] = No
         return False
     rule_name_base = f"Minecraft Server {server_id}" if server_id else "Minecraft Server"
     success = True
+
+    # netsh creates duplicate rules when the same name is added repeatedly.
+    # Remove our old rules first so starting a server is idempotent.
+    close_windows_firewall_ports(server_port, query_port, server_id)
+
     # Hlavní port TCP
-    cmd = f'netsh advfirewall firewall add rule name="{rule_name_base} TCP" dir=in action=allow protocol=TCP localport={server_port}'
-    if subprocess.run(cmd, shell=True, capture_output=True).returncode != 0:
+    cmd = [
+        "netsh", "advfirewall", "firewall", "add", "rule",
+        f"name={rule_name_base} TCP",
+        "dir=in",
+        "action=allow",
+        "protocol=TCP",
+        f"localport={server_port}",
+    ]
+    if subprocess.run(cmd, capture_output=True).returncode != 0:
         success = False
     # Hlavní port UDP
-    cmd = f'netsh advfirewall firewall add rule name="{rule_name_base} UDP" dir=in action=allow protocol=UDP localport={server_port}'
-    if subprocess.run(cmd, shell=True, capture_output=True).returncode != 0:
+    cmd = [
+        "netsh", "advfirewall", "firewall", "add", "rule",
+        f"name={rule_name_base} UDP",
+        "dir=in",
+        "action=allow",
+        "protocol=UDP",
+        f"localport={server_port}",
+    ]
+    if subprocess.run(cmd, capture_output=True).returncode != 0:
         success = False
     # Query port (UDP)
     if query_port and query_port != server_port:
-        cmd = f'netsh advfirewall firewall add rule name="{rule_name_base} Query" dir=in action=allow protocol=UDP localport={query_port}'
-        if subprocess.run(cmd, shell=True, capture_output=True).returncode != 0:
+        cmd = [
+            "netsh", "advfirewall", "firewall", "add", "rule",
+            f"name={rule_name_base} Query",
+            "dir=in",
+            "action=allow",
+            "protocol=UDP",
+            f"localport={query_port}",
+        ]
+        if subprocess.run(cmd, capture_output=True).returncode != 0:
             success = False
     return success
 
@@ -99,11 +126,42 @@ def close_windows_firewall_ports(server_port: int, query_port: Optional[int] = N
     success = True
     for name_suffix in ["TCP", "UDP", "Query"]:
         full_name = f"{rule_name_base} {name_suffix}".strip()
-        cmd = f'netsh advfirewall firewall delete rule name="{full_name}"'
-        if subprocess.run(cmd, shell=True, capture_output=True).returncode != 0:
+        cmd = [
+            "netsh", "advfirewall", "firewall", "delete", "rule",
+            f"name={full_name}",
+        ]
+        if subprocess.run(cmd, capture_output=True).returncode != 0:
             # Neúspěch neřešíme, pravidlo možná neexistuje
             pass
     return success
+
+def detect_unexpected_listening_ports(process_id: int, expected_ports: Set[int]) -> List[Dict[str, object]]:
+    """Return ports opened by a process that are not expected Minecraft ports."""
+    unexpected = []
+    try:
+        for conn in psutil.net_connections(kind="inet"):
+            if conn.pid != process_id or not conn.laddr:
+                continue
+
+            protocol = "TCP" if conn.type.name == "SOCK_STREAM" else "UDP"
+            is_listening_tcp = protocol == "TCP" and conn.status == psutil.CONN_LISTEN
+            is_udp_socket = protocol == "UDP"
+            if not (is_listening_tcp or is_udp_socket):
+                continue
+
+            port = conn.laddr.port
+            if port in expected_ports:
+                continue
+
+            unexpected.append({
+                "protocol": protocol,
+                "address": conn.laddr.ip,
+                "port": port,
+            })
+    except (psutil.Error, OSError) as exc:
+        print(f"[PORT AUDIT] Nepodarilo se zkontrolovat porty procesu {process_id}: {exc}")
+
+    return unexpected
 
 def ensure_ports_open(server_id: int, server_port: int, query_port: Optional[int] = None) -> Tuple[bool, bool]:
     """

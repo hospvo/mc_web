@@ -26,6 +26,7 @@
                rgba(52, 152, 219, 0.8) 0%, 
                rgba(46, 204, 113, 0.8) 100%);
     z-index: 0;
+    pointer-events: none;
 }
 
 .server-header h3 {
@@ -1758,6 +1759,7 @@ body {
 .modpacks-management-section .server-panel,
 #admin-management-panel,
 #player-access-management,
+#minecraft-link-management,
 .plugins-quickview,
 .mods-quickview,
 .join-server-section {
@@ -1783,6 +1785,7 @@ body {
 .modpacks-management-section h3,
 #admin-management-panel h3,
 #player-access-management h4,
+#minecraft-link-management h4,
 .plugins-quickview h3,
 .mods-quickview h3,
 .join-server-section h2 {
@@ -2202,6 +2205,209 @@ textarea.form-control {
     box-shadow: var(--panel-shadow);
 }
 
+.reports-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.reports-filter-group,
+.player-report-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.server-header .btn,
+.server-header a {
+    position: relative;
+    z-index: 2;
+}
+
+.report-filter.active {
+    background: var(--panel-primary);
+    color: #ffffff;
+}
+
+.report-count-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 24px;
+    margin-left: 8px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--panel-red);
+    color: #ffffff;
+    font-size: 0.82rem;
+    line-height: 1;
+}
+
+.player-reports-list {
+    display: grid;
+    gap: 12px;
+}
+
+.player-report-item {
+    background: var(--panel-surface);
+    border: 1px solid var(--panel-border);
+    border-left: 4px solid var(--panel-amber);
+    border-radius: var(--panel-radius);
+    padding: 14px;
+}
+
+.player-report-item.status-resolved {
+    border-left-color: var(--panel-green);
+}
+
+.player-report-item.status-in-progress {
+    border-left-color: var(--panel-blue);
+}
+
+.player-report-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+.player-report-header h4 {
+    margin: 0 0 4px;
+    color: var(--panel-text);
+    font-size: 1rem;
+}
+
+.player-report-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    color: var(--panel-muted);
+    font-size: 0.8rem;
+}
+
+.report-status {
+    flex: 0 0 auto;
+    padding: 4px 8px;
+    border-radius: 999px;
+    color: #ffffff;
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+
+.report-status.status-open {
+    background: var(--panel-amber);
+}
+
+.report-status.status-in-progress {
+    background: var(--panel-blue);
+}
+
+.report-status.status-resolved {
+    background: var(--panel-green);
+}
+
+.player-report-message {
+    color: var(--panel-text);
+    line-height: 1.55;
+    white-space: normal;
+    margin-bottom: 12px;
+}
+
+.reports-empty {
+    padding: 22px;
+    text-align: center;
+    color: var(--panel-muted);
+    border: 1px dashed var(--panel-border);
+    border-radius: var(--panel-radius);
+    background: var(--panel-surface);
+}
+
+.reports-empty i {
+    display: block;
+    margin-bottom: 8px;
+    font-size: 1.4rem;
+}
+
+.minecraft-config-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+}
+
+.minecraft-key-field {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+    align-items: end;
+}
+
+.minecraft-key-field label {
+    grid-column: 1 / -1;
+}
+
+.minecraft-plugin-config {
+    margin: 14px 0 18px;
+    padding: 14px;
+    color: #d1fae5;
+    background: #132018;
+    border: 1px solid #294b35;
+    border-radius: var(--panel-radius);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.minecraft-players-section h5 {
+    margin: 0 0 10px;
+    color: var(--panel-text);
+    font-size: 1rem;
+}
+
+.minecraft-players-list {
+    display: grid;
+    gap: 10px;
+}
+
+.minecraft-player-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    background: var(--panel-surface);
+    border: 1px solid var(--panel-border);
+    border-radius: var(--panel-radius);
+}
+
+.minecraft-player-status {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    margin-left: 8px;
+    padding: 0 8px;
+    border-radius: 999px;
+    color: #ffffff;
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+
+.minecraft-online {
+    background: var(--panel-green);
+}
+
+.minecraft-offline {
+    background: var(--panel-muted);
+}
+
+.minecraft-playtime {
+    flex: 0 0 auto;
+    color: var(--panel-primary);
+    font-weight: 800;
+    white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -2211,6 +2417,111 @@ textarea.form-control {
         scroll-behavior: auto !important;
         transition-duration: 0.01ms !important;
     }
+}
+
+.verification-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+    background: rgba(15, 23, 42, 0.62);
+}
+
+.verification-modal {
+    position: relative;
+    width: min(560px, 100%);
+    max-height: 92vh;
+    overflow-y: auto;
+    padding: 1.5rem;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #0f172a;
+    box-shadow: 0 22px 48px rgba(15, 23, 42, 0.28);
+}
+
+.verification-close {
+    position: absolute;
+    top: 0.85rem;
+    right: 0.85rem;
+    width: 34px;
+    height: 34px;
+    border: 0;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #334155;
+    font-size: 1.4rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.verification-icon {
+    width: 54px;
+    height: 54px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: #dbeafe;
+    color: #1d4ed8;
+    font-size: 1.45rem;
+    margin-bottom: 1rem;
+}
+
+.verification-modal h3 {
+    margin: 0 2.4rem 0.55rem 0;
+    color: #0f172a;
+}
+
+.verification-lead {
+    margin: 0 0 1rem 0;
+    color: #475569;
+    line-height: 1.55;
+}
+
+.verification-steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.75rem;
+}
+
+.verification-steps li {
+    display: grid;
+    grid-template-columns: 32px 1fr;
+    gap: 0.75rem;
+    align-items: start;
+    padding: 0.85rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    background: #f8fafc;
+}
+
+.verification-steps span {
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    background: #16a34a;
+    color: #ffffff;
+    font-weight: 800;
+}
+
+.verification-steps p {
+    margin: 0;
+    color: #334155;
+    line-height: 1.45;
+}
+
+.verification-actions {
+    display: flex;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-top: 1.1rem;
 }
 
 @media (max-width: 768px) {
@@ -2232,12 +2543,26 @@ textarea.form-control {
     .client-tools-section,
     .server-properties-panel,
     .player-info-section > .server-panel,
+    #player-reports-management,
     .modpacks-management-section .server-panel,
     #admin-management-panel,
     #player-access-management,
+    #minecraft-link-management,
     .plugins-quickview,
     .mods-quickview,
     .join-server-section {
         padding: 16px;
+    }
+
+    .reports-toolbar,
+    .player-report-header,
+    .minecraft-player-item,
+    .minecraft-key-field {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .minecraft-key-field {
+        display: flex;
     }
 }

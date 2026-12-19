@@ -31,7 +31,11 @@ export const API_ENDPOINTS = {
     MODPACKS_DOWNLOAD: '/api/modpacks/download',
     PLAYER_ACCESS_CODES: '/api/server/player-access/codes',
     PLAYER_ACCESS_GENERATE: '/api/server/player-access/generate-code',
-    PLAYER_ACCESS_REVOKE: '/api/server/player-access/revoke-code'
+    PLAYER_ACCESS_REVOKE: '/api/server/player-access/revoke-code',
+    MINECRAFT_LINK_CONFIG: '/api/server/minecraft-link/config',
+    MINECRAFT_LINK_REGENERATE_KEY: '/api/server/minecraft-link/regenerate-key',
+    MINECRAFT_PLAYERS: '/api/server/minecraft-players',
+    PLAYER_REPORTS: '/api/server/player-reports'
 };
 
 export const BUILD_TYPES = {

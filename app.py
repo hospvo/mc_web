@@ -53,9 +53,10 @@ def index():
 @login_required
 def dashboard():
     user = current_user
+    is_superadmin = getattr(user, "is_superadmin", False)
 
     # Servery, které vlastní
-    owned = user.owned_servers
+    owned = Server.query.all() if is_superadmin else user.owned_servers
 
     # Servery, kde je admin, ale není vlastník
     admin_only = user.admin_of_servers.filter(Server.owner_id != user.id).all()
@@ -66,7 +67,8 @@ def dashboard():
     # Sloučení bez duplicit podle ID serveru
     servers_dict = {}
     for server in owned:
-        servers_dict[server.id] = {'server': server, 'role': 'owner'}
+        role = 'superadmin' if is_superadmin and server.owner_id != user.id else 'owner'
+        servers_dict[server.id] = {'server': server, 'role': role}
     for server in admin_only:
         if server.id not in servers_dict:
             servers_dict[server.id] = {'server': server, 'role': 'admin'}
@@ -91,6 +93,8 @@ def dashboard():
             "ip": ip_address,
             "port": server.server_port,
             "role": item['role'],
+            "can_manage": item['role'] in ['owner', 'admin', 'superadmin'],
+            "can_player_view": True,
         })
 
     return render_template(
@@ -109,10 +113,7 @@ def server_panel(server_id):
     has_access = (
         server.owner_id == current_user.id
         or current_user in server.admins
-        or PlayerServerAccess.query.filter_by(
-            user_id=current_user.id,
-            server_id=server_id,
-        ).first() is not None
+        or getattr(current_user, "is_superadmin", False)
     )
 
     if not has_access:
@@ -127,7 +128,7 @@ def server_plugins(server_id):
     server = Server.query.get_or_404(server_id)
 
     # Ověření přístupu
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if server.owner_id != current_user.id and current_user not in server.admins and not getattr(current_user, "is_superadmin", False):
         abort(403)
 
     return render_template("plugins_manager.html", server=server)
@@ -137,7 +138,7 @@ def server_plugins(server_id):
 @login_required
 def server_mods(server_id):
     server = Server.query.get_or_404(server_id)
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if server.owner_id != current_user.id and current_user not in server.admins and not getattr(current_user, "is_superadmin", False):
         abort(403)
     return render_template("mods_manager.html", server=server)
 

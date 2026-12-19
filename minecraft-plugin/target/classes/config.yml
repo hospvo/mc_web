@@ -1,0 +1,5 @@
+web-url: "http://localhost:5000"
+server-id: 1
+api-key: "paste-key-from-web-admin"
+heartbeat-seconds: 60
+prompt-unlinked: true

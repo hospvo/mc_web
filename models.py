@@ -2,6 +2,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_login import UserMixin
 from datetime import datetime
 import uuid
+import secrets
 
 db = SQLAlchemy()
 
@@ -61,9 +62,16 @@ class Server(db.Model):
     diagnostic_server_port = db.Column(db.Integer, nullable=True)
     # informace o buildu  
     build_version_id = db.Column(db.Integer, db.ForeignKey('build_version.id'), nullable=False)
+    # Tajny klic pro komunikaci Minecraft pluginu s webem.
+    plugin_api_key = db.Column(db.String(128), unique=True, nullable=True)
     # Nainstalované pluginy (M:N vztah)
     plugins = db.relationship('Plugin', secondary=server_plugins, 
                             backref='servers', lazy='dynamic')
+
+    def ensure_plugin_api_key(self):
+        if not self.plugin_api_key:
+            self.plugin_api_key = secrets.token_urlsafe(32)
+        return self.plugin_api_key
 
 
     def __repr__(self):
@@ -276,6 +284,23 @@ class PlayerNotice(db.Model):
     
     def __repr__(self):
         return f'<PlayerNotice {self.title} for server {self.server.name}>'
+
+class PlayerReport(db.Model):
+    __tablename__ = "player_report"
+
+    id = db.Column(db.Integer, primary_key=True)
+    server_id = db.Column(db.Integer, db.ForeignKey('server.id'), nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(20), default='open', nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, onupdate=datetime.utcnow)
+
+    server = db.relationship('Server', backref=db.backref('player_reports', lazy='dynamic'))
+    author = db.relationship('User', backref=db.backref('player_reports', lazy=True))
+
+    def __repr__(self):
+        return f'<PlayerReport {self.id} for server {self.server_id}>'
     
 class PlayerAccessCode(db.Model):
     __tablename__ = 'player_access_codes'
@@ -300,7 +325,7 @@ class PlayerServerAccess(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     server_id = db.Column(db.Integer, db.ForeignKey('server.id'), nullable=False)
-    access_code_id = db.Column(db.Integer, db.ForeignKey('player_access_codes.id'), nullable=False)
+    access_code_id = db.Column(db.Integer, db.ForeignKey('player_access_codes.id'), nullable=True)
     accessed_at = db.Column(db.DateTime, default=datetime.utcnow)
     
     # Unikátní constraint – jeden uživatel může mít ke každému serveru pouze jeden záznam
@@ -312,3 +337,51 @@ class PlayerServerAccess(db.Model):
     user = db.relationship('User', backref=db.backref('player_server_accesses', lazy=True))
     server = db.relationship('Server', backref=db.backref('player_accesses', lazy=True))
     access_code = db.relationship('PlayerAccessCode', backref=db.backref('accesses', lazy=True))
+
+class MinecraftLinkCode(db.Model):
+    __tablename__ = 'minecraft_link_code'
+
+    id = db.Column(db.Integer, primary_key=True)
+    server_id = db.Column(db.Integer, db.ForeignKey('server.id'), nullable=False)
+    link_code = db.Column(db.String(12), unique=True, nullable=False)
+    minecraft_uuid = db.Column(db.String(36), nullable=False)
+    minecraft_name = db.Column(db.String(32), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    used_at = db.Column(db.DateTime)
+    is_active = db.Column(db.Boolean, default=True, nullable=False)
+
+    server = db.relationship('Server', backref=db.backref('minecraft_link_codes', lazy=True))
+
+class MinecraftPlayerIdentity(db.Model):
+    __tablename__ = 'minecraft_player_identity'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    server_id = db.Column(db.Integer, db.ForeignKey('server.id'), nullable=False)
+    minecraft_uuid = db.Column(db.String(36), nullable=False)
+    minecraft_name = db.Column(db.String(32), nullable=False)
+    verified_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    last_seen_at = db.Column(db.DateTime)
+    total_playtime_seconds = db.Column(db.Integer, default=0, nullable=False)
+    current_session_started_at = db.Column(db.DateTime)
+    is_online = db.Column(db.Boolean, default=False, nullable=False)
+
+    __table_args__ = (
+        db.UniqueConstraint('user_id', 'server_id', name='unique_user_server_minecraft_identity'),
+        db.UniqueConstraint('server_id', 'minecraft_uuid', name='unique_server_minecraft_uuid'),
+    )
+
+    user = db.relationship('User', backref=db.backref('minecraft_identities', lazy=True))
+    server = db.relationship('Server', backref=db.backref('minecraft_player_identities', lazy=True))
+
+class MinecraftPlaySession(db.Model):
+    __tablename__ = 'minecraft_play_session'
+
+    id = db.Column(db.Integer, primary_key=True)
+    identity_id = db.Column(db.Integer, db.ForeignKey('minecraft_player_identity.id'), nullable=False)
+    started_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    ended_at = db.Column(db.DateTime)
+    duration_seconds = db.Column(db.Integer, default=0, nullable=False)
+
+    identity = db.relationship('MinecraftPlayerIdentity', backref=db.backref('play_sessions', lazy=True))

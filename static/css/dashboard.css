@@ -57,6 +57,13 @@
     display: flex;
     gap: 0.5rem;
     margin-top: 1.2rem;
+    flex-wrap: wrap;
+}
+
+.view-switch {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
 }
 
 .btn {
@@ -161,6 +168,14 @@
     background-color: #45a049;
     transform: translateY(-1px);
     box-shadow: 0 4px 8px rgba(37, 99, 235, 0.2);
+}
+
+.button.small.secondary-view {
+    background-color: #2563eb;
+}
+
+.button.small.secondary-view:hover {
+    background-color: #1d4ed8;
 }
 
 /* Pro případ, že máš světlé pozadí - přidat kontrast */

@@ -94,7 +94,7 @@ async function joinServerWithCode() {
     const code = codeInput.value.trim().toUpperCase();
 
     if (!code || code.length !== 6) {
-        alert('Zadejte platný 6-místný kód');
+        alert('Zadejte platny 6mistny kod');
         return;
     }
 
@@ -114,7 +114,11 @@ async function joinServerWithCode() {
         const result = await response.json();
 
         if (result.success) {
-            alert(`Úspěšně jste se připojili k serveru: ${result.server_name}`);
+            if (result.verified_minecraft) {
+                alert(`Minecraft ucet ${result.minecraft_name} byl uspesne propojen se serverem: ${result.server_name}`);
+            } else {
+                alert(`Uspesne jste se pripojili k serveru: ${result.server_name}`);
+            }
             codeInput.value = '';
 
             // 🔁 NOVINKA: přesměrování do player pohledu, pokud server_id existuje

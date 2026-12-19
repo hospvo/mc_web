@@ -8,6 +8,11 @@
         <button id="back-btn" class="btn btn-secondary">
             <i class="fas fa-arrow-left"></i> Zpět na Dashboard
         </button>
+        {% if can_manage %}
+        <a href="{{ url_for('server_panel', server_id=server.id) }}" class="btn btn-primary">
+            <i class="fas fa-cog"></i> Sprava serveru
+        </a>
+        {% endif %}
         <h3><i class="fas fa-user"></i> Hráčský pohled: <span id="server-name">{{ server.name }}</span></h3>
     </div>
 
@@ -54,6 +59,13 @@
     </div>
 
     <!-- Oznámení od adminů -->
+    <div class="minecraft-profile-section server-panel">
+        <h3><i class="fas fa-link"></i> Minecraft ucet</h3>
+        <div id="minecraft-profile-card" class="minecraft-profile-card">
+            Nacitam overeni...
+        </div>
+    </div>
+
     <div class="player-info-section server-panel">
         <h3><i class="fas fa-info-circle"></i> Oznámení od adminů</h3>
         <div class="notices-list">
