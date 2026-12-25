@@ -94,6 +94,19 @@ Popis důležitých hodnot:
 
 Jádra, RAM a místo na disku pro jednotlivé úrovně služby určuje `SERVICE_LEVELS` v `app_config.py`.
 
+## Dvě verze webu
+
+Web má jeden kód a dvě podoby. Přepíná je `COMMUNITY_FEATURES` v `.env`:
+
+- `false` (výchozí): čistá správa serverů,
+- `true`: navíc hráčské prvky ze složky `community/`: wrap hráče i serveru, karty hráčů s 3D postavou, síň slávy, živé karty serverů a creeper.
+
+Po změně je potřeba web restartovat. Chybějící tabulky si modul založí při startu sám.
+
+Statistiky se čtou ze složky světa (`stats/<uuid>.json`) každých 30 minut a při otevření stránky. Každý měsíc se uloží jejich otisk, ze kterého se počítají roční wrapy. Denní doba, série dní a parťáci vycházejí z herních sezení, takže je mají jen hráči propojení přes `/webcode`. Skiny stahuje server z Mojangu a ukládá je do `instance/skins`.
+
+Creepera jde přivolat přidáním `?creeper` do adresy.
+
 ## Databáze
 
 Projekt používá Flask-Migrate a SQLAlchemy.
@@ -207,6 +220,7 @@ mc_web/
 |-- routes_notices.py         # oznámení pro server
 |-- player_view.py            # hráčský pohled na server
 |-- models.py                 # databázové modely
+|-- community/                # hráčské prvky, zapínají se přes COMMUNITY_FEATURES
 |-- server_creator.py         # vytváření nových serverů
 |-- port_manager.py           # správa portů a firewallu
 |-- templates/                # HTML šablony

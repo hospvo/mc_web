@@ -1,0 +1,28 @@
+{% macro head(uuid, size=64) -%}
+<span class="mc-head" style="--s:{{ size }}px;--skin:url({{ url_for('community.skin', player_uuid=uuid) }})" aria-hidden="true"></span>
+{%- endmacro %}
+
+{% macro bars(rows) %}
+<div class="mc-bars">
+  {% for row in rows %}
+  <div><span>{{ row.label }}</span><span>{{ row.text }}</span><b style="width:{{ row.width }}%;animation-delay:{{ loop.index0 * 80 }}ms"></b></div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro day_chart(day) %}
+<div class="pic">
+  <div class="mc-day">
+    {% for height in day.hours %}<i {% if loop.index0 == day.peak %}class="hot"{% endif %} style="height:{{ [height, 1]|max }}%;animation-delay:{{ loop.index0 * 20 }}ms"></i>{% endfor %}
+  </div>
+  <div class="mc-axis"><span>0 h</span><span>6 h</span><span>12 h</span><span>18 h</span><span>23 h</span></div>
+</div>
+{% endmacro %}
+
+{% macro empty(server) %}
+<div class="mc-window mc-empty">
+  <h2>Zatím tu nikdo není</h2>
+  <p>Čísla se objeví, jakmile se někdo na server připojí a chvíli hraje. Kdo chce mít i denní dobu, série a parťáky, napíše ve hře <strong>/webcode</strong> a kód zadá na dashboardu.</p>
+  <p><a class="mc-btn" href="{{ url_for('dashboard') }}">Zpět na dashboard</a></p>
+</div>
+{% endmacro %}

@@ -1,0 +1,21 @@
+{% extends "community/_layout.html" %}
+{% from "community/_macros.html" import head, empty %}
+{% block title %}Hráči serveru {{ server.name }}{% endblock %}
+{% block ground %}dirt{% endblock %}
+
+{% block page %}
+<div class="mc-in">
+  {% if players %}
+  <h2>Hráči</h2>
+  <p class="mc-lead">Otevři kartu a uvidíš postavu, trofeje i čísla.</p>
+  <div class="mc-players">
+    {% for player, title in players %}
+    <a class="mc-window" href="{{ url_for('community.profile', server_id=server.id, player_uuid=player.uuid) }}">
+      {{ head(player.uuid, 72) }}
+      <span><strong>{{ player.name }}</strong>{{ title }}<br>{{ player.hours|round(1)|cz_decimal }} {{ player.hours|round(1)|cz_plural('hodina', 'hodiny', 'hodin') }}</span>
+    </a>
+    {% endfor %}
+  </div>
+  {% else %}{{ empty(server) }}{% endif %}
+</div>
+{% endblock %}

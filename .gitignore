@@ -4,6 +4,7 @@ __pycache__/
 venv/
 instance/*.sqlite3
 instance/*.backup-*
+instance/skins/
 desktop.ini
 
 # Mezivysledky buildu; hotove JARy v target/ a build/libs/ potrebuje seed_mcweblink_artifacts.py

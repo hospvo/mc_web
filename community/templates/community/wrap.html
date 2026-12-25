@@ -1,0 +1,56 @@
+{% extends "community/_layout.html" %}
+{% from "community/_macros.html" import head, bars, day_chart, empty %}
+{% set period = year if year else 'od začátku světa' %}
+{% set who = player.name if player else server.name %}
+
+{% block title %}Wrap: {{ who }}{% endblock %}
+
+{% block page %}
+<span class="mc-orb"></span><span class="mc-cloud c1"></span><span class="mc-cloud c2"></span><span class="mc-cloud c3"></span>
+<div class="mc-in">
+{% if not data and not player_uuid and not years %}
+  {{ empty(server) }}
+{% else %}
+<div class="mc-wrap">
+  <div>
+    <h2>{% if player %}{{ player.name }} a {{ period if year else 'celý svět' }}{% else %}{{ server.name }} {{ period }}{% endif %}</h2>
+    <p class="mc-lead">{% if player %}Osobní ohlédnutí za hraním na serveru {{ server.name }}.{% else %}Co celá parta na serveru stihla.{% endif %} Klikej na obrázek, nebo použij šipky.</p>
+    {% if from_start %}
+    <p class="mc-note">V roce {{ year }} se statistiky začaly sbírat poprvé, takže smrti, bloky a hodiny obsahují i starší hraní. Další rok už bude spočítaný přesně.</p>
+    {% endif %}
+
+    <h3>Období</h3>
+    <div class="mc-row">
+      {% for item in years %}
+      <a class="mc-btn" href="{{ url_for('community.wrap', server_id=server.id, player_uuid=player_uuid, rok=item) }}" {% if item == year %}aria-current="true"{% endif %}>{{ item }}</a>
+      {% endfor %}
+      <a class="mc-btn" href="{{ url_for('community.wrap', server_id=server.id, player_uuid=player_uuid, rok='vse') }}" {% if not year %}aria-current="true"{% endif %}>Od začátku</a>
+    </div>
+
+    <h3>Čí wrap</h3>
+    <div class="mc-row">
+      <a class="mc-btn" href="{{ url_for('community.wrap', server_id=server.id, rok=year or 'vse') }}" {% if not player_uuid %}aria-current="true"{% endif %}>Celý server</a>
+      {% for other in players %}
+      <a class="mc-btn" href="{{ url_for('community.wrap', server_id=server.id, player_uuid=other.uuid, rok=year or 'vse') }}" {% if player and other.uuid == player.uuid %}aria-current="true"{% endif %}>{{ head(other.uuid, 24) }}{{ other.name }}</a>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div>
+  {% if player_uuid and not player %}
+    <div class="mc-window mc-empty"><h2>Tady nic není</h2><p>Tenhle hráč v tomhle období na serveru nehrál. Zkus jiné období.</p></div>
+  {% elif not data %}
+    <div class="mc-window mc-empty"><h2>Tady nic není</h2><p>V tomhle období na serveru nikdo nehrál.</p></div>
+  {% else %}
+    <div class="mc-story" id="story" role="group" aria-label="Wrap: {{ who }}" tabindex="0">
+      {% if player %}{% include "community/_wrap_player.html" %}{% else %}{% include "community/_wrap_server.html" %}{% endif %}
+      <canvas width="9" height="15" aria-hidden="true"></canvas>
+    </div>
+    <div class="mc-story-nav"><button type="button" class="mc-btn" id="story-prev">Zpět</button><button type="button" class="mc-btn" id="story-next">Další</button></div>
+  {% endif %}
+  </div>
+</div>
+{% endif %}
+</div>
+<div class="mc-grass"></div>
+{% endblock %}

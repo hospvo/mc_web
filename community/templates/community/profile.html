@@ -1,0 +1,53 @@
+{% extends "community/_layout.html" %}
+{% from "community/_macros.html" import head, bars %}
+{% block title %}{{ player.name }}{% endblock %}
+{% block ground %}dirt{% endblock %}
+
+{% block page %}
+<div class="mc-in">
+  <div class="mc-profile">
+    <div class="mc-persp">
+      <div class="mc-holo" id="holo">
+        <h2>{{ player.name }}</h2>
+        {{ head(player.uuid, 144) }}
+        <div>
+          <strong>{{ wrap.type.title }}</strong>
+          <p>{{ wrap.type.text }}</p>
+          <dl>
+            <div><dt>Hodiny</dt><dd>{{ wrap.hours|cz_decimal }}</dd></div>
+            <div><dt>Smrti</dt><dd>{{ wrap.deaths|cz_number }}</dd></div>
+            <div><dt>Bloky</dt><dd>{{ wrap.mined.total|cz_number }}</dd></div>
+          </dl>
+        </div>
+      </div>
+    </div>
+    <div class="mc-window mc-figure">
+      <canvas id="figure" data-skin="{{ url_for('community.skin', player_uuid=player.uuid) }}" aria-label="Postava hráče {{ player.name }} ve 3D"></canvas>
+      <p id="figure-note">Tažením postavu otočíš.</p>
+      <button type="button" class="mc-btn" id="figure-wave">Zamávat</button>
+    </div>
+  </div>
+
+  <div class="mc-two">
+    <div class="mc-window">
+      <h3>Trofeje</h3>
+      {% if trophies %}
+      <ul class="mc-list">{% for board in trophies %}<li><strong>{{ board.title }}</strong>{{ board.places[0].text }}</li>{% endfor %}</ul>
+      {% else %}
+      <p>Zatím žádný rekord. V síni slávy je vidět, kolik chybí na první místo.</p>
+      {% endif %}
+      <p><a class="mc-btn" href="{{ url_for('community.hall_of_fame', server_id=server.id) }}">Otevřít síň slávy</a></p>
+    </div>
+    <div class="mc-window">
+      <h3>Na cestách</h3>
+      {% if wrap.travel.bars %}{{ bars(wrap.travel.bars) }}{% else %}<p>Zatím žádná cesta delší než sto metrů.</p>{% endif %}
+      <p><a class="mc-btn" href="{{ url_for('community.wrap', server_id=server.id, player_uuid=player.uuid) }}">Pustit wrap</a></p>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block page_js %}
+<script src="https://cdn.jsdelivr.net/npm/skinview3d@3.4.2/bundles/skinview3d.bundle.js"
+        integrity="sha384-IpD3xE/jsAa6T7+6PYhg/3FZ+8dAqrFryxJsRs3pCgIYC9b7rUZZbvSMOI1aoQkb" crossorigin="anonymous"></script>
+{% endblock %}

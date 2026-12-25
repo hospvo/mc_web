@@ -1,0 +1,61 @@
+{% set w = data %}
+<article style="--bg:#c22f27;--ink:#fff">
+  <h3>{{ server.name }}{% if year %} a rok {{ year }}{% else %} od prvního bloku{% endif %}</h3>
+  <p>{{ w.size }} {{ w.size|cz_plural('hráč', 'hráči', 'hráčů') }}, jeden svět. Tohle po nich zůstalo.</p>
+  <div class="pic mc-crowd">{% for one in players[:6] %}{{ head(one.uuid, 88) }}{% endfor %}</div>
+</article>
+
+<article style="--bg:#eec23c;--ink:#2b1a05">
+  <div class="big">{{ w.hours|cz_decimal }}</div>
+  <h3>{{ w.hours|cz_plural('hodina', 'hodiny', 'hodin') }} dohromady</h3>
+  <div class="pic">{{ bars(w.group) }}</div>
+</article>
+
+{% if w.day %}
+<article style="--bg:#22305c;--ink:#fff">
+  <h3>Nejvíc živo bývá od {{ w.day.peak }}:00</h3>
+  {% if w.busiest %}<p>Nejsilnější den: {{ w.busiest.date|czdate }}{% if not year %} {{ w.busiest.date.year }}{% endif %}, dohromady {{ w.busiest.hours|cz_decimal }} {{ w.busiest.hours|cz_plural('hodina', 'hodiny', 'hodin') }}.</p>{% endif %}
+  {% if w.crowd %}<p>Nejvíc lidí naráz: {{ w.crowd.count }}, {{ w.crowd.at|czdate }}{% if not year %} {{ w.crowd.at.year }}{% endif %}.</p>{% endif %}
+  {{ day_chart(w.day) }}
+</article>
+{% endif %}
+
+{% if w.mined.total %}
+<article style="--bg:#9aa0a6;--ink:#15181b">
+  <div class="big {{ 'long' if w.mined.total >= 10000 }}">{{ w.mined.total|cz_number }}</div>
+  <h3>{{ w.mined.total|cz_plural('blok zmizel', 'bloky zmizely', 'bloků zmizelo') }} ze světa</h3>
+  <div class="pic">{{ bars(w.mined.bars) }}</div>
+</article>
+{% endif %}
+
+{% if w.travel.total %}
+<article style="--bg:#e98b3a;--ink:#2c1303">
+  <div class="big long">{{ w.travel.total|cz_distance }}</div>
+  <h3>na cestách</h3>
+  <div class="pic">{{ bars(w.travel.bars) }}</div>
+</article>
+{% endif %}
+
+{% if w.deaths %}
+<article style="--bg:#73c257;--ink:#10260a">
+  <div class="big {{ 'long' if w.deaths >= 10000 }}">{{ w.deaths|cz_number }}</div>
+  <h3>{{ w.deaths|cz_plural('smrt', 'smrti', 'smrtí') }}</h3>
+  {% if w.killer %}<p>Nejnebezpečnější soused: {{ w.killer.name }} ({{ w.killer.count|cz_number }}×).</p>{% endif %}
+  <div class="pic">{{ bars(w.dying) }}</div>
+</article>
+{% endif %}
+
+<article style="--bg:#5fd3cf;--ink:#06302f">
+  <h3>Kdo je kdo</h3>
+  <div class="pic mc-types">
+    {% for item in w.types %}<div>{{ head(item.player.uuid, 52) }}<span><strong>{{ item.player.name }}</strong>{{ item.title }}</span></div>{% endfor %}
+  </div>
+</article>
+
+{% set facts = [[w.hours|cz_decimal ~ '\u00a0h', 'dohromady'], [w.size, w.size|cz_plural('hráč', 'hráči', 'hráčů')], [players[0].name, 'nejvíc hodin']] %}
+{% if w.mined.total %}{% set facts = facts + [[w.mined.total|cz_number, w.mined.total|cz_plural('blok', 'bloky', 'bloků')]] %}{% endif %}
+{% if w.deaths %}{% set facts = facts + [[w.deaths|cz_number, w.deaths|cz_plural('smrt', 'smrti', 'smrtí')]] %}{% endif %}
+{% if w.travel.total %}{% set facts = facts + [[w.travel.total|cz_distance, 'na cestách']] %}{% endif %}
+{% set skins = [] %}{% for one in players[:4] %}{% set _ = skins.append(url_for('community.skin', player_uuid=one.uuid)) %}{% endfor %}
+{% set share = {'title': server.name ~ ' ' ~ (year or 'od začátku'), 'server': 'Wrap serveru', 'facts': facts, 'skins': skins} %}
+{% include "community/_wrap_share.html" %}

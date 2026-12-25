@@ -68,6 +68,7 @@
   <script src="{{ url_for('static', filename='js/auth.js') }}"></script>
   <script src="{{ url_for('static', filename='js/easter_egg.js') }}"></script>
   {% block extra_js %}{% endblock %}
+  {% if community_enabled %}<script src="{{ url_for('community.static', filename='creeper.js') }}"></script>{% endif %}
   <button id="jukebox-easter-egg" class="jukebox-button" aria-label="Přehrát easter egg">
     <img src="{{ url_for('static', filename='img/jukebox.png') }}" alt="">
   </button>

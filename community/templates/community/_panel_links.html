@@ -1,0 +1,9 @@
+<link rel="stylesheet" href="{{ url_for('community.static', filename='dashboard.css') }}">
+<div class="server-panel">
+    <h3><i class="fas fa-users"></i> Komunita</h3>
+    <div class="mc-links">
+        <a href="{{ url_for('community.wrap', server_id=server.id) }}"><i class="fas fa-gift"></i> Wrap serveru</a>
+        <a href="{{ url_for('community.hall_of_fame', server_id=server.id) }}"><i class="fas fa-trophy"></i> Síň slávy</a>
+        <a href="{{ url_for('community.players', server_id=server.id) }}"><i class="fas fa-id-card"></i> Karty hráčů</a>
+    </div>
+</div>

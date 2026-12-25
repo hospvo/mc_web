@@ -1,0 +1,13 @@
+{% set news = community_news() %}
+{% if news %}
+<section class="mc-news">
+  <h2><i class="fas fa-trophy"></i> Síň slávy má nové držitele</h2>
+  <ul>
+    {% for change in news %}
+    <li><a href="{{ url_for('community.hall_of_fame', server_id=change.server_id) }}">{{ change.title }}</a>: <strong>{{ change.name }}</strong> ({{ change.text }}), předtím {{ change.previous }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+<link rel="stylesheet" href="{{ url_for('community.static', filename='dashboard.css') }}">
+<script src="{{ url_for('community.static', filename='dashboard.js') }}" defer></script>

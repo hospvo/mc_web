@@ -1,0 +1,6 @@
+<p class="mc-online" data-online-id="{{ server.id }}" hidden></p>
+<div class="mc-links">
+  <a href="{{ url_for('community.wrap', server_id=server.id) }}"><i class="fas fa-gift"></i> Wrap</a>
+  <a href="{{ url_for('community.hall_of_fame', server_id=server.id) }}"><i class="fas fa-trophy"></i> Síň slávy</a>
+  <a href="{{ url_for('community.players', server_id=server.id) }}"><i class="fas fa-users"></i> Hráči</a>
+</div>

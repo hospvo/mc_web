@@ -1,0 +1,21 @@
+/* Doplňky hráčské verze na dashboardu a v hráčském pohledu */
+.mc-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.mc-links a {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 13px;
+  background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; color: #1f2937; font-size: .88rem; font-weight: 600; text-decoration: none;
+}
+.mc-links a:hover { border-color: #2f7d58; color: #256647; }
+.mc-links a:focus-visible { outline: 3px solid #2f7d58; outline-offset: 2px; }
+.mc-links i { color: #2f7d58; }
+
+.server-card.mc-live { position: relative; overflow: hidden; }
+.server-card.mc-live > :not(.mc-pixels) { position: relative; z-index: 1; }
+.mc-pixels { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.server-card .mc-online { color: #256647; font-weight: 600; }
+.server-card .mc-online[hidden] { display: none; }
+
+.mc-news { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 1.2rem 1.5rem; margin: 0 0 2rem; }
+.mc-news h2 { margin: 0 0 .6rem; font-size: 1.15rem; color: #1f2937; }
+.mc-news h2 i { color: #b87503; }
+.mc-news ul { margin: 0; padding-left: 1.2rem; line-height: 1.7; }
+.mc-news a { color: #256647; }

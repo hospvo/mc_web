@@ -1,0 +1,79 @@
+{% set w = data %}
+{% set blocks = [w.hours|round|int, 240]|min %}
+<article style="--bg:#c22f27;--ink:#fff">
+  <h3>{{ player.name }}, tohle {{ 'byl tvůj rok ' ~ year if year else 'je tvoje cesta' }} na serveru {{ server.name }}</h3>
+  {% if w.visits %}<p>{{ w.visits|cz_number }} {{ w.visits|cz_plural('připojení', 'připojení', 'připojení') }}. Pojď se podívat, co z toho bylo.</p>{% endif %}
+  <div class="pic center">{{ head(player.uuid, 200) }}</div>
+</article>
+
+<article style="--bg:#eec23c;--ink:#2b1a05">
+  <div class="big">{{ w.hours|cz_decimal }}</div>
+  <h3>{{ w.hours|cz_plural('hodina', 'hodiny', 'hodin') }} ve hře</h3>
+  {% if w.hours >= 24 %}{% set days = (w.hours / 24)|round(1) %}<p>{% if days in [2, 3, 4] %}To jsou {{ days|cz_decimal }} dny{% else %}To je {{ days|cz_decimal }} {{ days|cz_plural('den', 'dne', 'dní') }}{% endif %} v kuse.{% if w.hours <= 240 %} Každý blok dole je jedna hodina.{% endif %}</p>{% endif %}
+  <div class="pic mc-hours">{% for i in range(blocks) %}<i style="animation-delay:{{ (i * 7 % blocks) * 3 }}ms"></i>{% endfor %}</div>
+</article>
+
+{% if w.day %}
+<article style="--bg:#22305c;--ink:#fff">
+  <h3>Nejsilnější hodina: od {{ w.day.peak }}:00</h3>
+  {% if w.longest %}<p>Nejdelší sezení trvalo {{ w.longest.seconds|cz_duration }}, začalo {{ w.longest.start|czdate }}{% if not year %} {{ w.longest.start.year }}{% endif %}.</p>{% endif %}
+  {% if w.streak > 1 %}<p>Nejdelší série: {{ w.streak }} {{ w.streak|cz_plural('den', 'dny', 'dní') }} po sobě.</p>{% endif %}
+  {{ day_chart(w.day) }}
+</article>
+{% endif %}
+
+{% if w.buddy %}
+<article style="--bg:#f2a7b9;--ink:#35101b">
+  <h3>Parťák číslo jedna: {{ w.buddy.player.name }}</h3>
+  <p>{{ w.buddy.hours|cz_decimal }} {{ w.buddy.hours|cz_plural('hodina', 'hodiny', 'hodin') }} online ve stejnou chvíli.</p>
+  <div class="pic mc-duo">{{ head(player.uuid, 144) }}{{ head(w.buddy.player.uuid, 144) }}</div>
+</article>
+{% endif %}
+
+{% if w.mined.total %}
+<article style="--bg:#9aa0a6;--ink:#15181b">
+  <div class="big {{ 'long' if w.mined.total >= 10000 }}">{{ w.mined.total|cz_number }}</div>
+  <h3>{{ w.mined.total|cz_plural('vykopaný blok', 'vykopané bloky', 'vykopaných bloků') }}</h3>
+  <div class="pic">{{ bars(w.mined.bars) }}</div>
+</article>
+{% endif %}
+
+{% if w.travel.total %}
+<article style="--bg:#e98b3a;--ink:#2c1303">
+  <div class="big long">{{ w.travel.total|cz_distance }}</div>
+  <h3>na cestách</h3>
+  <div class="pic">{{ bars(w.travel.bars) }}</div>
+</article>
+{% endif %}
+
+{% if w.deaths %}
+<article style="--bg:#73c257;--ink:#10260a">
+  <div class="big {{ 'long' if w.deaths >= 10000 }}">{{ w.deaths|cz_number }}</div>
+  <h3>{{ w.deaths|cz_plural('smrt', 'smrti', 'smrtí') }}</h3>
+  <p>Tady je seznam podezřelých.</p>
+  <div class="pic">{{ bars(w.killers) }}</div>
+</article>
+{% endif %}
+
+<article style="--bg:#5fd3cf;--ink:#06302f">
+  <h3>Typ hráče: {{ w.type.title }}</h3>
+  <p>{{ w.type.text }}</p>
+  <div class="pic center">{{ head(player.uuid, 200) }}</div>
+</article>
+
+{% if w.group_size > 1 %}
+<article style="--bg:#6e4326;--ink:#fff">
+  <div class="big">{{ w.group_hours|cz_decimal }}</div>
+  <h3>{{ w.group_hours|cz_plural('hodina', 'hodiny', 'hodin') }} dala celá parta</h3>
+  <p>Hráčů: {{ w.group_size }}. {{ player.name }} je na {{ w.rank }}. místě.</p>
+  <div class="pic">{{ bars(w.group) }}</div>
+</article>
+{% endif %}
+
+{% set facts = [[w.hours|cz_decimal ~ '\u00a0h', 've hře'], [w.type.title, 'typ hráče']] %}
+{% if w.group_size > 1 %}{% set facts = facts + [[w.rank ~ '. místo', 'v partě']] %}{% endif %}
+{% if w.buddy %}{% set facts = facts + [[w.buddy.player.name, 'parťák']] %}{% endif %}
+{% if w.deaths %}{% set facts = facts + [[w.deaths|cz_number, w.deaths|cz_plural('smrt', 'smrti', 'smrtí')]] %}{% endif %}
+{% if w.mined.total %}{% set facts = facts + [[w.mined.total|cz_number, w.mined.total|cz_plural('blok', 'bloky', 'bloků')]] %}{% endif %}
+{% set share = {'title': player.name ~ ' ' ~ (year or 'od začátku'), 'server': server.name, 'facts': facts[:6], 'skins': [url_for('community.skin', player_uuid=player.uuid)]} %}
+{% include "community/_wrap_share.html" %}

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "community/_macros.html" import head %}
+
+{% block extra_css %}
+<link href="https://fonts.googleapis.com/css2?family=Jersey+15&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('community.static', filename='community.css') }}">
+{% endblock %}
+
+{% block content %}
+<div class="mc mc-{% block ground %}sky{% endblock %}">
+  <nav class="mc-nav" aria-label="Komunita serveru">
+    <a href="{{ url_for('player_view.player_view', server_id=server.id) }}">{{ server.name }}</a>
+    <a href="{{ url_for('community.players', server_id=server.id) }}" {% if active == 'players' %}aria-current="page"{% endif %}>Hráči</a>
+    <a href="{{ url_for('community.hall_of_fame', server_id=server.id) }}" {% if active == 'hall' %}aria-current="page"{% endif %}>Síň slávy</a>
+    <a href="{{ url_for('community.wrap', server_id=server.id) }}" {% if active == 'wrap' %}aria-current="page"{% endif %}>Wrap serveru</a>
+    {% if me %}
+    <a href="{{ url_for('community.wrap', server_id=server.id, player_uuid=me) }}" {% if active == 'my_wrap' %}aria-current="page"{% endif %}>Můj wrap</a>
+    <a href="{{ url_for('community.profile', server_id=server.id, player_uuid=me) }}" {% if active == 'profile' %}aria-current="page"{% endif %}>Moje karta</a>
+    {% endif %}
+  </nav>
+  {% block page %}{% endblock %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+{% block page_js %}{% endblock %}
+<script src="{{ url_for('community.static', filename='community.js') }}"></script>
+{% endblock %}

@@ -8,6 +8,8 @@
     <p>Zde můžete spravovat nebo se připojit ke svým serverům.</p>
   </div>
 
+  {% if community_enabled %}{% include "community/_dashboard_extras.html" %}{% endif %}
+
   <!-- Sekce pro připojení k serveru pomocí kódu -->
   <section id="join-server" class="join-server-section">
     <h2><i class="fas fa-user-plus"></i> Připojit se k serveru</h2>
@@ -68,6 +70,7 @@
           <span class="text-muted">Bez přístupu</span>
           {% endif %}
         </div>
+        {% if community_enabled %}{% include "community/_server_links.html" %}{% endif %}
       </div>
       {% endfor %}
     </div>

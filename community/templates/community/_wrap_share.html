@@ -1,0 +1,10 @@
+<article style="--bg:#f4f1e8;--ink:#1d1b16">
+  <h3>{{ share.title }}</h3>
+  <div class="pic mc-crowd">{% for one in (players[:4] if not player else [player]) %}{{ head(one.uuid, 64 if not player else 132) }}{% endfor %}</div>
+  <div class="mc-facts">{% for value, label in share.facts %}<div><strong {% if value|string|length > 9 %}class="long"{% endif %}>{{ value }}</strong>{{ label }}</div>{% endfor %}</div>
+  <div class="mc-share">
+    <button type="button" class="mc-btn" id="share-copy">Zkopírovat text</button>
+    <button type="button" class="mc-btn" id="share-image">Stáhnout obrázek</button>
+  </div>
+  <script type="application/json" id="share-data">{{ share|tojson }}</script>
+</article>

@@ -7,6 +7,7 @@ from flask_login import LoginManager, current_user, login_required
 from flask_migrate import Migrate, stamp
 from waitress import serve
 
+import community
 from admin import admin_bp
 from app_config import DATABASE_URI, SECRET_KEY, WEB_DEBUG, WEB_HOST, WEB_PORT
 from auth import auth_blueprint
@@ -46,6 +47,7 @@ app.register_blueprint(mods_api)
 app.register_blueprint(notices_api)
 app.register_blueprint(player_api)
 app.register_blueprint(admin_bp)
+community.init_app(app)  # hráčské prvky, zapínají se přes COMMUNITY_FEATURES
 
 
 @app.route('/')
@@ -156,6 +158,7 @@ def prepare_database():
 
 if __name__ == '__main__':
     prepare_database()
+    community.start(app)
     if WEB_DEBUG:
         app.run(host=WEB_HOST, port=WEB_PORT, debug=True)
     else:
