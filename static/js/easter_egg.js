@@ -11,6 +11,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function setPlayingUi(isPlaying) {
     jukeboxButton.classList.toggle("is-playing", isPlaying);
+    window.mascot?.setDancing(isPlaying);
     jukeboxButton.setAttribute(
       "aria-label",
       isPlaying ? "Zastavit easter egg" : "Přehrát easter egg"

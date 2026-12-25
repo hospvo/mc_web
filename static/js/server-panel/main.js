@@ -13,6 +13,7 @@ import { playerAccessManager } from './modules/player-access.js';
 import { adminManager } from './modules/admin.js';
 import { propertiesManager } from './modules/properties.js';
 import { playerReportsManager } from './modules/player-reports.js';
+import { mascotBridge } from './modules/mascot.js';
 
 class ServerPanel {
     constructor() {
@@ -33,6 +34,7 @@ class ServerPanel {
 
         // Nastav základní UI
         this.setupBackButton();
+        mascotBridge.init();
 
         // Načti informace o serveru
         await this.loadServerInfo();

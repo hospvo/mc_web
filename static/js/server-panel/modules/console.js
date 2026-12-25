@@ -128,6 +128,7 @@ class ConsoleManager {
                 if (isAtBottom) {
                     logBox.scrollTop = logBox.scrollHeight;
                 }
+                eventBus.emit(EVENTS.SERVER_LOGS_UPDATED, logBox.textContent);
             }
 
         } catch (error) {

@@ -53,6 +53,8 @@ async function updateStatus() {
         const indicator = document.querySelector('.status-indicator');
         const statusText = document.querySelector('.status-text');
 
+        window.mascot?.setServer(data.status === 'running' ? 'online' : 'offline');
+
         if (data.status === 'running') {
             indicator.className = 'status-indicator online';
             statusText.textContent = 'Online';

@@ -1,0 +1,222 @@
+/* mascot.css - Měďák, maskot webu v levém dolním rohu */
+.mascot {
+    --mascot-size: 80px;
+    --mascot-led: #4be3f5;
+    position: fixed;
+    left: 18px;
+    bottom: 12px;
+    z-index: 900; /* pod modálními okny */
+    width: var(--mascot-size);
+    pointer-events: none;
+}
+
+.mascot button {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.mascot button:focus-visible {
+    outline: 3px solid #2d6cdf;
+    outline-offset: 2px;
+    border-radius: 6px;
+}
+
+.mascot .mascot-body {
+    display: block;
+    width: 100%;
+}
+
+.mascot-body svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+    shape-rendering: crispEdges;
+}
+
+.mascot-led {
+    fill: var(--mascot-led);
+}
+
+.mascot-eyes-shut,
+.mascot-gasp {
+    display: none;
+}
+
+/* Bublina */
+.mascot-bubble {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 10px);
+    width: max-content;
+    max-width: 220px;
+    box-sizing: border-box;
+    padding: 0.55rem 0.8rem;
+    color: #1f2937;
+    background: #ffffff;
+    border: 2px solid #7d4025;
+    border-radius: 6px;
+    box-shadow: 0 6px 18px rgba(22, 32, 46, 0.16);
+    font-size: 0.85rem;
+    line-height: 1.4;
+    text-align: left;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(4px);
+    transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s;
+}
+
+.mascot-bubble::after {
+    content: "";
+    position: absolute;
+    left: 32px;
+    top: 100%;
+    width: 10px;
+    height: 6px;
+    background: #7d4025;
+}
+
+.mascot.is-talking .mascot-bubble {
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+}
+
+/* Skrytí a návrat */
+.mascot .mascot-hide {
+    position: absolute;
+    top: 0;
+    right: -14px;
+    z-index: 1;
+    width: 24px;
+    height: 24px;
+    color: #ffffff;
+    background: #1f2937;
+    border-radius: 50%;
+    font-size: 16px;
+    line-height: 24px;
+    text-align: center;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+}
+
+.mascot:hover .mascot-hide,
+.mascot:focus-within .mascot-hide {
+    opacity: 1;
+}
+
+.mascot .mascot-show {
+    display: none;
+    width: 28px;
+    height: 28px;
+    background: #d17a4c;
+    border: 2px solid #7d4025;
+    border-radius: 6px;
+}
+
+.mascot-show::before {
+    content: "";
+    display: block;
+    width: 10px;
+    height: 6px;
+    margin: 0 auto;
+    background: var(--mascot-led);
+}
+
+.mascot.is-hidden .mascot-bubble,
+.mascot.is-hidden .mascot-hide,
+.mascot.is-hidden .mascot-body {
+    display: none;
+}
+
+.mascot.is-hidden .mascot-show {
+    display: block;
+}
+
+/* Stav serveru */
+.mascot[data-server="starting"] { --mascot-led: #ffb52e; }
+.mascot[data-server="online"] { --mascot-led: #5dea6b; }
+.mascot[data-server="offline"] { --mascot-led: #56616e; }
+.mascot[data-mood="error"] { --mascot-led: #ff5a52; }
+
+.mascot[data-server="offline"]:not([data-mood], .is-dancing) .mascot-eyes-open,
+.mascot[data-server="offline"]:not([data-mood], .is-dancing) .mascot-smile,
+.mascot[data-mood="error"] .mascot-smile {
+    display: none;
+}
+
+.mascot[data-server="offline"]:not([data-mood], .is-dancing) .mascot-eyes-shut,
+.mascot[data-mood="error"] .mascot-gasp {
+    display: inline;
+}
+
+/* Pohyb: pozdější pravidlo má přednost (nálada > tanec > stav serveru) */
+.mascot-figure {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: mascot-idle 2.4s ease-in-out infinite;
+}
+
+.mascot[data-server="offline"] .mascot-figure { animation-duration: 4.5s; }
+.mascot[data-server="starting"] .mascot-figure { animation: mascot-work 0.4s ease-in-out infinite; }
+.mascot.is-dancing .mascot-figure { animation: mascot-dance 0.9s ease-in-out infinite; }
+.mascot[data-mood="happy"] .mascot-figure { animation: mascot-hop 0.8s ease-out infinite; }
+.mascot[data-mood="error"] .mascot-figure { animation: mascot-shake 0.25s linear 5; }
+
+@keyframes mascot-idle {
+    50% { transform: scale(1.03, 0.96); }
+}
+
+@keyframes mascot-work {
+    50% { transform: translateY(-0.8px) rotate(3deg); }
+}
+
+@keyframes mascot-dance {
+    0%, 100% { transform: rotate(-8deg); }
+    25%, 75% { transform: translateY(-1px); }
+    50% { transform: rotate(8deg); }
+}
+
+@keyframes mascot-hop {
+    0%, 100% { transform: scale(1.08, 0.9); }
+    45% { transform: translateY(-3px) scale(0.95, 1.06); }
+}
+
+@keyframes mascot-shake {
+    25% { transform: translateX(-0.6px); }
+    75% { transform: translateX(0.6px); }
+}
+
+@media (max-width: 768px) {
+    .mascot {
+        --mascot-size: 64px;
+        left: 12px;
+    }
+}
+
+/* Dotykové displeje nemají hover, křížek je vidět s bublinou */
+@media (hover: none) {
+    .mascot.is-talking .mascot-hide {
+        opacity: 1;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mascot .mascot-figure {
+        animation: none;
+    }
+
+    .mascot-bubble {
+        transition: none;
+    }
+}
+
+@media print {
+    .mascot {
+        display: none;
+    }
+}
