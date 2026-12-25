@@ -1151,14 +1151,10 @@ def all_servers_status_api():
     # Superadmin vidí na dashboardu všechny servery
     owned = Server.query.all() if user.is_superadmin else user.owned_servers
     admin_only = user.admin_of_servers.filter(Server.owner_id != user.id).all()
-    all_servers = list(owned) + admin_only
-    
-    statuses = {}
-    for server in all_servers:
-        status = get_server_status(server.id)
-        statuses[server.id] = status
-    
-    return jsonify(statuses)
+    all_servers = [*owned, *admin_only, *user.accessible_servers_as_player]
+
+    server_ids = {server.id for server in all_servers}
+    return jsonify({server_id: get_server_status(server_id) for server_id in server_ids})
 
 def get_json_body():
     return request.get_json(silent=True) or {}
