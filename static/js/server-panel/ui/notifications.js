@@ -1,5 +1,6 @@
 // Notifikace pro server panel
 import { eventBus, EVENTS } from '../core/event-bus.js';
+import { escapeHtml } from '../core/utils.js';
 
 class NotificationManager {
     constructor() {
@@ -31,7 +32,7 @@ class NotificationManager {
         notification.className = `notification notification-${type}`;
         notification.innerHTML = `
             <i class="fas ${this.getNotificationIcon(type)}"></i>
-            <span>${message}</span>
+            <span>${escapeHtml(message)}</span>
             <button class="notification-close"><i class="fas fa-times"></i></button>
         `;
 

@@ -6,7 +6,7 @@ import { modpacksManager } from './modules/modpacks.js';
 import { noticesManager } from './modules/notices.js';
 import { ClientTools, ExpandableSections } from './ui/components.js';
 import { notificationManager } from './ui/notifications.js';
-import { getCurrentServerId } from './core/utils.js';
+import { escapeHtml, getCurrentServerId } from './core/utils.js';
 import { api } from './core/api.js';
 import { API_ENDPOINTS } from './core/constants.js';
 import { playerAccessManager } from './modules/player-access.js';
@@ -261,8 +261,8 @@ class ServerPanel {
                 const modItem = document.createElement('div');
                 modItem.className = 'quickview-mod-item';
                 modItem.innerHTML = `
-                    <span class="quickview-mod-name">${mod.display_name || mod.name}</span>
-                    <span class="quickview-mod-version">${mod.version}</span>
+                    <span class="quickview-mod-name">${escapeHtml(mod.display_name || mod.name)}</span>
+                    <span class="quickview-mod-version">${escapeHtml(mod.version)}</span>
                 `;
                 list.appendChild(modItem);
             });
@@ -286,7 +286,7 @@ class ServerPanel {
                 list.innerHTML = `
                     <div class="no-mods">
                         <i class="fas fa-exclamation-triangle"></i>
-                        <p>Chyba při načítání modů: ${error.message}</p>
+                        <p>Chyba při načítání modů: ${escapeHtml(error.message)}</p>
                     </div>
                 `;
             }
@@ -328,8 +328,8 @@ class ServerPanel {
                 const pluginItem = document.createElement('div');
                 pluginItem.className = 'quickview-plugin-item';
                 pluginItem.innerHTML = `
-                    <span class="quickview-plugin-name">${plugin.display_name || plugin.name}</span>
-                    <span class="quickview-plugin-version">v${plugin.version}</span>
+                    <span class="quickview-plugin-name">${escapeHtml(plugin.display_name || plugin.name)}</span>
+                    <span class="quickview-plugin-version">v${escapeHtml(plugin.version)}</span>
                 `;
                 list.appendChild(pluginItem);
             });
@@ -349,7 +349,7 @@ class ServerPanel {
                 list.innerHTML = `
                     <div class="quickview-plugin-item error">
                         <i class="fas fa-exclamation-triangle"></i>
-                        Chyba při načítání pluginů: ${error.message}
+                        Chyba při načítání pluginů: ${escapeHtml(error.message)}
                     </div>
                 `;
             }

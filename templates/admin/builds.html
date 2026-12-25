@@ -86,7 +86,7 @@ document.querySelectorAll('.sync-build').forEach(btn=>{
             .then(r=>r.json())
             .then(data=>{
                 resultDiv.className = `sync-result ${data.success ? 'is-success' : 'is-error'}`;
-                resultDiv.innerHTML=data.message||(data.error?`Chyba: ${data.error}`:'Hotovo');
+                resultDiv.textContent=data.message||`Chyba: ${data.error}`;
                 if (data.success) {
                     setTimeout(() => location.reload(), 1200);
                 }

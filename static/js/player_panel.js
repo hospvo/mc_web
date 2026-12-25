@@ -97,10 +97,8 @@ function updatePlayerList(players) {
 
         players.forEach((player, index) => {
             const row = document.createElement('tr');
-            row.innerHTML = `
-                <td>${index + 1}</td>
-                <td>${player}</td>
-            `;
+            row.insertCell().textContent = index + 1;
+            row.insertCell().textContent = player;
             tbody.appendChild(row);
         });
     } else {
@@ -150,13 +148,13 @@ async function loadNotices() {
                     <div>
                         <h5 class="notice-title">
                             ${notice.is_pinned ? '<i class="fas fa-thumbtack"></i>' : ''}
-                            ${notice.title}
+                            ${escapeHtml(notice.title)}
                             <span class="notice-badge badge-${notice.type}">
                                 ${getNoticeTypeLabel(notice.type)}
                             </span>
                         </h5>
                         <div class="notice-meta">
-                            ${notice.author} • ${notice.created_at}
+                            ${escapeHtml(notice.author)} • ${notice.created_at}
                         </div>
                     </div>
                 </div>
@@ -179,11 +177,12 @@ async function loadNotices() {
 function formatNoticeContent(text) {
     if (!text) return '';
 
-    return text
+    return escapeHtml(text)
         .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
         .replace(/\*(.*?)\*/g, '<em>$1</em>')
+        .replace(/&lt;u&gt;(.*?)&lt;\/u&gt;/g, '<u>$1</u>')
         .replace(/`(.*?)`/g, '<code>$1</code>')
-        .replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+        .replace(/\[(.*?)\]\((https?:\/\/.*?)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
         .replace(/\n/g, '<br>');
 }
 
@@ -326,8 +325,8 @@ async function showModpacksSelection(serverId) {
                 <div class="modpacks-selection-list">
                     ${modpacks.map(pack => `
                         <div class="modpack-tool-card">
-                            <h5>${pack.name}</h5>
-                            ${pack.description ? `<p>${pack.description}</p>` : ''}
+                            <h5>${escapeHtml(pack.name)}</h5>
+                            ${pack.description ? `<p>${escapeHtml(pack.description)}</p>` : ''}
                             <div class="modpack-tool-stats">
                                 <span><i class="fas fa-cube"></i> ${pack.mod_count} módů</span>
                                 <span><i class="fas fa-download"></i> ${pack.download_count} stažení</span>
@@ -497,8 +496,8 @@ async function loadInstalledModsQuickview() {
             const modItem = document.createElement('div');
             modItem.className = 'quickview-mod-item';
             modItem.innerHTML = `
-                <span class="quickview-mod-name">${mod.display_name || mod.name}</span>
-                <span class="quickview-mod-version">${mod.version}</span>
+                <span class="quickview-mod-name">${escapeHtml(mod.display_name || mod.name)}</span>
+                <span class="quickview-mod-version">${escapeHtml(mod.version)}</span>
             `;
             list.appendChild(modItem);
         });

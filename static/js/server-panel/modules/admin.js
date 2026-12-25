@@ -1,7 +1,7 @@
 // Modul pro správu administrátorů serveru
 import { API_ENDPOINTS } from '../core/constants.js';
 import { eventBus, EVENTS } from '../core/event-bus.js';
-import { getCurrentServerId, isAdmin } from '../core/utils.js';
+import { escapeHtml, getCurrentServerId, isAdmin } from '../core/utils.js';
 
 class AdminManager {
     constructor() {
@@ -92,7 +92,7 @@ class AdminManager {
                 li.className = 'list-group-item d-flex justify-content-between align-items-center';
                 li.innerHTML = `
                     <div>
-                        ${admin.email}
+                        ${escapeHtml(admin.email)}
                         ${admin.is_owner ? '<span class="badge badge-warning ml-2">Owner</span>' : ''}
                     </div>
                     ${!admin.is_owner ? `

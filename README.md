@@ -71,11 +71,16 @@ MINECRAFT_JAVA_PATH=java
 
 PORT_RANGE_START=25566
 PORT_RANGE_END=30000
+
+WEB_HOST=127.0.0.1
+WEB_PORT=5000
+WEB_DEBUG=false
+SERVER_STOP_TIMEOUT=120
 ```
 
 Popis důležitých hodnot:
 
-- `SECRET_KEY`: tajný klíč Flask aplikace. V produkci musí být unikátní a neveřejný.
+- `SECRET_KEY`: tajný klíč Flask aplikace. Povinný, bez něj se aplikace nespustí. Musí být unikátní a neveřejný.
 - `DATABASE_URI`: cesta k databázi. Výchozí hodnota používá SQLite.
 - `BASE_SERVERS_PATH`: složka, kde budou vytvořené Minecraft servery.
 - `BASE_PLUGIN_PATH`: složka s uloženými pluginy.
@@ -83,34 +88,35 @@ Popis důležitých hodnot:
 - `BASE_MODS_PATH`: složka s módy a daty pro modpacky.
 - `MINECRAFT_JAVA_PATH`: cesta k Java spustitelnému souboru.
 - `PORT_RANGE_START` a `PORT_RANGE_END`: rozsah portů pro nové servery.
+- `WEB_HOST` a `WEB_PORT`: adresa webu. `127.0.0.1` je jen tento počítač, `0.0.0.0` celá síť.
+- `WEB_DEBUG`: `true` zapne vývojový režim Flasku. Nikdy ho nezapínejte na webu dostupném z internetu.
+- `SERVER_STOP_TIMEOUT`: kolik sekund má Minecraft server na uložení světa, než se ukončí natvrdo.
+
+Jádra, RAM a místo na disku pro jednotlivé úrovně služby určuje `SERVICE_LEVELS` v `app_config.py`.
 
 ## Databáze
 
 Projekt používá Flask-Migrate a SQLAlchemy.
 
-Pro aplikování migrací spusťte:
+Novou databázi vytvoří `python app.py` při prvním spuštění sám. U existující databáze po stažení nové verze projektu spusťte:
 
 ```powershell
 flask db upgrade
 ```
 
-Při vývojovém spuštění přes `python app.py` se databáze vytvoří automaticky, pokud ještě neexistuje soubor `db.sqlite3`.
-
 ## Spuštění aplikace
-
-Vývojové spuštění:
 
 ```powershell
 python app.py
 ```
 
-Aplikace poběží typicky na:
+Aplikace běží přes Waitress na adrese z `WEB_HOST` a `WEB_PORT`, ve výchozím stavu:
 
 ```text
 http://127.0.0.1:5000
 ```
 
-Pro produkční provoz nepoužívejte Flask debug server. V `requirements.txt` je dostupný `waitress`, takže lze aplikaci spustit například přes produkční WSGI server.
+Web lze restartovat i za běhu Minecraft serverů. Běžící servery si znovu najde a příkazy jim posílá přes RCON, který se zapíná při startu serveru z webu.
 
 ## Vytvoření admina
 
@@ -184,6 +190,9 @@ Tyto soubory jsou naopak součástí hlavní webové aplikace nebo jejích backe
 | `server_creator.py` | helper pro vytváření serverů z webu |
 | `plugin_instaler_modrinth.py` | helper pro získání pluginů z Modrinth |
 | `port_manager.py` | helper pro UPnP a Windows Firewall |
+| `rcon.py` | příkazy serverům spuštěným před restartem webu |
+| `build_sync.py` | společná logika synchronizace buildů |
+| `http_client.py` | společné volání cizích API a stahování souborů |
 
 ## Struktura projektu
 
@@ -245,10 +254,9 @@ static/audio
 
 Před veřejným nasazením doporučeno zkontrolovat:
 
-- vypnout debug režim
+- nechat vypnutý `WEB_DEBUG`
 - nastavit silný `SECRET_KEY`
 - nepoužívat výchozí hodnoty z `.env.example`
-- přidat CSRF ochranu pro formuláře a stav měnící API požadavky
 - ověřovat oprávnění u všech endpointů pracujících se `server_id`
 - sanitizovat názvy souborů, záloh a logů
 - nespouštět aplikaci pod účtem s vyššími právy, než je nutné

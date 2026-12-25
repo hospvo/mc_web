@@ -201,10 +201,8 @@ class StatusManager {
 
             players.forEach((player, index) => {
                 const row = document.createElement('tr');
-                row.innerHTML = `
-                    <td>${index + 1}</td>
-                    <td>${player}</td>
-                `;
+                row.insertCell().textContent = index + 1;
+                row.insertCell().textContent = player;
                 tbody.appendChild(row);
             });
         } else {

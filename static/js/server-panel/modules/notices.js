@@ -1,7 +1,7 @@
 // Modul pro správu oznámení
 import { API_ENDPOINTS } from '../core/constants.js';
 import { eventBus, EVENTS } from '../core/event-bus.js';
-import { getCurrentServerId, isAdmin, formatNoticeContent } from '../core/utils.js';
+import { escapeHtml, getCurrentServerId, isAdmin, formatNoticeContent } from '../core/utils.js';
 
 class NoticesManager {
     constructor() {
@@ -153,14 +153,14 @@ class NoticesManager {
                         <div>
                             <h5 class="notice-title">
                                 ${notice.is_pinned ? '<i class="fas fa-thumbtack"></i>' : ''}
-                                ${notice.title}
+                                ${escapeHtml(notice.title)}
                                 <span class="notice-badge badge-${notice.type}">
                                     ${this.getNoticeTypeLabel(notice.type)}
                                 </span>
                                 ${!notice.is_active ? '<span class="badge badge-secondary">Skryté</span>' : ''}
                             </h5>
                             <div class="notice-meta">
-                                ${notice.author} • ${notice.created_at}
+                                ${escapeHtml(notice.author)} • ${notice.created_at}
                                 ${notice.updated_at ? ` (upraveno ${notice.updated_at})` : ''}
                             </div>
                         </div>
@@ -277,7 +277,7 @@ class NoticesManager {
                     <h6><i class="fas fa-edit"></i> Úprava oznámení</h6>
                 </div>
                 <div class="card-body">
-                    <input type="text" class="form-control mb-2 edit-notice-title" value="${notice.title}">
+                    <input type="text" class="form-control mb-2 edit-notice-title" value="${escapeHtml(notice.title)}">
                     
                     <div class="text-toolbar mb-2">
                         <button type="button" class="btn btn-sm btn-outline-secondary text-tool-btn" data-tag="bold" title="Tu&#269;n&#233;" aria-label="Tu&#269;n&#233;"><i class="fas fa-bold"></i></button>
@@ -287,7 +287,7 @@ class NoticesManager {
                         <button type="button" class="btn btn-sm btn-outline-secondary text-tool-btn" data-tag="link" title="Vlo&#382;it odkaz" aria-label="Vlo&#382;it odkaz"><i class="fas fa-link"></i></button>
                     </div>
 
-                    <textarea class="form-control mb-3 edit-notice-content" rows="5">${notice.content}</textarea>
+                    <textarea class="form-control mb-3 edit-notice-content" rows="5">${escapeHtml(notice.content)}</textarea>
 
                     <select class="form-control mb-2 edit-notice-type">
                         <option value="info" ${notice.type === 'info' ? 'selected' : ''}>ℹ️ Informace</option>

@@ -103,8 +103,8 @@ async function loadInstalledPlugins() {
             const pluginItem = document.createElement('div');
             pluginItem.className = 'plugin-item';
             pluginItem.innerHTML = `
-                <div class="plugin-name">${plugin.display_name || plugin.name}</div>
-                <div class="plugin-version">${plugin.version}</div>
+                <div class="plugin-name">${escapeHtml(plugin.display_name || plugin.name)}</div>
+                <div class="plugin-version">${escapeHtml(plugin.version)}</div>
                 <div class="plugin-status">${plugin.is_active ? 'Aktivní' : 'Neaktivní'}</div>
                 <div class="plugin-actions">
                     <button class="plugin-btn uninstall" data-plugin-id="${plugin.id}">
@@ -131,7 +131,7 @@ async function loadAvailablePlugins() {
         const searchTerm = document.getElementById('plugins-search-input').value.toLowerCase();
         const category = document.getElementById('plugins-filter-category').value;
         
-        const response = await fetch(`/api/plugins/available?search=${searchTerm}&category=${category}`);
+        const response = await fetch(`/api/plugins/available?search=${encodeURIComponent(searchTerm)}&category=${category}`);
         const plugins = await response.json();
         
         // Získat nainstalované pluginy pro kontrolu
@@ -153,9 +153,9 @@ async function loadAvailablePlugins() {
             const pluginItem = document.createElement('div');
             pluginItem.className = 'plugin-item';
             pluginItem.innerHTML = `
-                <div class="plugin-name">${plugin.display_name || plugin.name}</div>
-                <div class="plugin-version">${plugin.version}</div>
-                <div class="plugin-description">${plugin.description || 'Žádný popis'}</div>
+                <div class="plugin-name">${escapeHtml(plugin.display_name || plugin.name)}</div>
+                <div class="plugin-version">${escapeHtml(plugin.version)}</div>
+                <div class="plugin-description">${escapeHtml(plugin.description || 'Žádný popis')}</div>
                 <div class="plugin-actions">
                     ${isInstalled ? 
                         '<span class="already-installed">Nainstalováno</span>' : 
@@ -300,11 +300,17 @@ async function updatePlugin(pluginId) {
     if (!confirm('Opravdu chcete aktualizovat tento plugin?')) return;
     
     try {
-        // Zde byste volali API pro aktualizaci
-        // Toto je pouze příklad
-        showSuccess('Plugin byl úspěšně aktualizován. Restartujte server pro aplikování změn.');
-        checkForUpdates();
-        loadInstalledPlugins();
+        const response = await fetch(`/api/plugins/update?server_id=${currentServerId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ plugin_id: pluginId })
+        });
+        const result = await response.json();
+        if (!result.success) throw new Error(result.error);
+
+        await checkForUpdates();
+        await loadInstalledPlugins();
+        showSuccess(result.message);
     } catch (error) {
         showError('Chyba při aktualizaci: ' + error.message);
     }
@@ -550,7 +556,7 @@ function extractPluginNameFromUrl(url) {
 }
 
 function escapeHtml(unsafe) {
-    return unsafe
+    return String(unsafe ?? '')
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")

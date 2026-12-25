@@ -2,6 +2,7 @@
 import { API_ENDPOINTS } from '../core/constants.js';
 import { api } from '../core/api.js';
 import { eventBus, EVENTS } from '../core/event-bus.js';
+import { escapeHtml } from '../core/utils.js';
 
 export class ClientTools {
     /**
@@ -181,8 +182,8 @@ export class ClientTools {
                 <div class="modpacks-selection-list" style="margin: 1rem 0;">
                     ${modpacks.map(pack => `
                         <div class="modpack-tool-card" style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 6px; padding: 1rem; margin-bottom: 1rem;">
-                            <h5 style="margin-top: 0;">${pack.name}</h5>
-                            ${pack.description ? `<p style="color: #6c757d;">${pack.description}</p>` : ''}
+                            <h5 style="margin-top: 0;">${escapeHtml(pack.name)}</h5>
+                            ${pack.description ? `<p style="color: #6c757d;">${escapeHtml(pack.description)}</p>` : ''}
                             <div class="modpack-tool-stats" style="display: flex; gap: 1rem; margin: 0.5rem 0; font-size: 0.9rem; color: #6c757d;">
                                 <span><i class="fas fa-cube"></i> ${pack.mod_count} módů</span>
                                 <span><i class="fas fa-download"></i> ${pack.download_count} stažení</span>

@@ -1,15 +1,17 @@
-import os
+import time
+from functools import lru_cache
 
 import requests
 from flask import Flask, abort, render_template
 from flask_login import LoginManager, current_user, login_required
-from flask_migrate import Migrate
+from flask_migrate import Migrate, stamp
+from waitress import serve
 
 from admin import admin_bp
-from app_config import DATABASE_URI, SECRET_KEY
+from app_config import DATABASE_URI, SECRET_KEY, WEB_DEBUG, WEB_HOST, WEB_PORT
 from auth import auth_blueprint
-from mc_server import server_api
-from models import db, PlayerServerAccess, Server, User
+from mc_server import server_api, user_can_manage_server
+from models import db, Server, User
 from player_view import player_api
 from routes_mods import mods_api
 from routes_notices import notices_api
@@ -18,6 +20,8 @@ app = Flask(__name__)
 app.config['SECRET_KEY'] = SECRET_KEY
 app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URI
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+# Prohlížeč nepošle přihlášení s požadavkem z cizí stránky (ochrana proti CSRF)
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
 
 # Databáze a přihlášení
@@ -49,6 +53,12 @@ def index():
     return render_template("index.html")
 
 
+@lru_cache(maxsize=1)
+def get_public_ip(hour):
+    """Veřejná IP; parametr s číslem hodiny ji nechá jednou za hodinu zjistit znovu."""
+    return requests.get("https://api.ipify.org", timeout=3).text
+
+
 @app.route('/dashboard')
 @login_required
 def dashboard():
@@ -78,7 +88,7 @@ def dashboard():
 
     # Získání IP adresy
     try:
-        ip_address = requests.get("https://api.ipify.org", timeout=3).text
+        ip_address = get_public_ip(int(time.time() // 3600))
     except requests.RequestException:
         ip_address = "localhost"
 
@@ -109,14 +119,7 @@ def dashboard():
 def server_panel(server_id):
     server = Server.query.get_or_404(server_id)
 
-    # Ověření přístupu - vlastník, admin nebo hráč s přístupem
-    has_access = (
-        server.owner_id == current_user.id
-        or current_user in server.admins
-        or getattr(current_user, "is_superadmin", False)
-    )
-
-    if not has_access:
+    if not user_can_manage_server(server):
         abort(403)
 
     return render_template("includes/_server_panel.html", server=server)
@@ -128,7 +131,7 @@ def server_plugins(server_id):
     server = Server.query.get_or_404(server_id)
 
     # Ověření přístupu
-    if server.owner_id != current_user.id and current_user not in server.admins and not getattr(current_user, "is_superadmin", False):
+    if not user_can_manage_server(server):
         abort(403)
 
     return render_template("plugins_manager.html", server=server)
@@ -138,13 +141,23 @@ def server_plugins(server_id):
 @login_required
 def server_mods(server_id):
     server = Server.query.get_or_404(server_id)
-    if server.owner_id != current_user.id and current_user not in server.admins and not getattr(current_user, "is_superadmin", False):
+    if not user_can_manage_server(server):
         abort(403)
     return render_template("mods_manager.html", server=server)
 
 
-if __name__ == '__main__':
-    if not os.path.exists('db.sqlite3'):
-        with app.app_context():
+def prepare_database():
+    """Prázdnou databázi vytvoří podle modelů a označí ji jako aktuální pro migrace."""
+    with app.app_context():
+        if not db.inspect(db.engine).get_table_names():
             db.create_all()
-    app.run(debug=True)
+            stamp()
+
+
+if __name__ == '__main__':
+    prepare_database()
+    if WEB_DEBUG:
+        app.run(host=WEB_HOST, port=WEB_PORT, debug=True)
+    else:
+        print(f"Web běží na http://{WEB_HOST}:{WEB_PORT}")
+        serve(app, host=WEB_HOST, port=WEB_PORT, threads=8)

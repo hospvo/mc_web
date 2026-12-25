@@ -221,7 +221,8 @@ class ConsoleManager {
             const tab = document.createElement('div');
             tab.className = 'tab';
             tab.dataset.tab = tabId;
-            tab.innerHTML = `${filename} <span class="tab-close">✖</span>`;
+            tab.innerHTML = '<span class="tab-close">✖</span>';
+            tab.prepend(`${filename} `);
             
             const addButton = document.getElementById('add-log-tab');
             tabContainer.insertBefore(tab, addButton);
@@ -230,7 +231,9 @@ class ConsoleManager {
             const content = document.createElement('div');
             content.className = 'tab-content';
             content.id = `tab-${tabId}`;
-            content.innerHTML = `<pre class="console-output">${logData.content}</pre>`;
+            // Log obsahuje chat hráčů, proto jen jako text
+            content.innerHTML = '<pre class="console-output"></pre>';
+            content.firstChild.textContent = logData.content;
             
             const tabContentContainer = document.getElementById('console-tab-content');
             if (tabContentContainer) {

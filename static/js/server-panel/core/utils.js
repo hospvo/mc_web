@@ -111,6 +111,20 @@ export async function isAdmin(serverId) {
 }
 
 /**
+ * Převede hodnotu na text bezpečný pro vložení do HTML
+ * @param {*} value
+ * @returns {string}
+ */
+export function escapeHtml(value) {
+    return String(value ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#039;');
+}
+
+/**
  * Zobrazí notifikaci
  * @param {string} type - 'success', 'error', 'info', 'warning'
  * @param {string} message - Zpráva
@@ -123,7 +137,7 @@ export function showNotification(type, message, duration = 5000) {
     notification.className = `notification notification-${type}`;
     notification.innerHTML = `
         <i class="fas ${getNotificationIcon(type)}"></i>
-        <span>${message}</span>
+        <span>${escapeHtml(message)}</span>
         <button class="notification-close"><i class="fas fa-times"></i></button>
     `;
     
@@ -168,12 +182,12 @@ function getNotificationIcon(type) {
 export function formatNoticeContent(text) {
     if (!text) return '';
     
-    return text
+    return escapeHtml(text)
         .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
         .replace(/\*(.*?)\*/g, '<em>$1</em>')
-        .replace(/<u>(.*?)<\/u>/g, '<u>$1</u>')
+        .replace(/&lt;u&gt;(.*?)&lt;\/u&gt;/g, '<u>$1</u>')
         .replace(/`(.*?)`/g, '<code>$1</code>')
-        .replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+        .replace(/\[(.*?)\]\((https?:\/\/.*?)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
         .replace(/^[-*] (.*)$/gm, '<li>$1</li>')
         .replace(/(<li>.*<\/li>)/gs, '<ul>$1</ul>')
         .replace(/^\d+\. (.*)$/gm, '<li>$1</li>')

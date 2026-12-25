@@ -3,4 +3,12 @@ __pycache__/
 *.pyc
 venv/
 instance/*.sqlite3
+instance/*.backup-*
 desktop.ini
+
+# Mezivysledky buildu; hotove JARy v target/ a build/libs/ potrebuje seed_mcweblink_artifacts.py
+fabric-mod/.gradle/
+fabric-mod/build/*
+!fabric-mod/build/libs/
+minecraft-plugin/target/*
+!minecraft-plugin/target/MCWebLink.jar

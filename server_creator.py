@@ -3,18 +3,17 @@ import re
 import shutil
 import time
 
-from app_config import BASE_BUILD_PATH, BASE_SERVERS_PATH, PORT_RANGE_END, PORT_RANGE_START
+from app_config import BASE_BUILD_PATH, BASE_SERVERS_PATH, PORT_RANGE_END, PORT_RANGE_START, SERVICE_LEVELS
 from models import BuildVersion, Server, User, db
 
 
-SERVICE_LEVELS = {
-    1: {"label": "Basic", "cores": 2, "ram": "4 GB RAM"},
-    2: {"label": "Advanced", "cores": 4, "ram": "6 GB RAM"},
-    3: {"label": "Premium", "cores": 6, "ram": "8 GB RAM"},
-}
-
 ALLOWED_GAMEMODES = {"survival", "creative", "adventure", "spectator"}
 ALLOWED_DIFFICULTIES = {"peaceful", "easy", "normal", "hard"}
+
+
+def java_memory_args(service_level):
+    ram_gb = SERVICE_LEVELS[service_level]["ram_gb"]
+    return [f"-Xmx{ram_gb}G", f"-Xms{ram_gb // 2}G"]
 
 
 def create_server_from_payload(data):
@@ -169,17 +168,16 @@ def _copy_build_files(build_version, target_server_path, server_id):
 
 def _create_start_bat(server_path, server_id, build_type_name, service_level):
     jar_filename = f"server_{server_id}.jar"
-    max_ram = {1: "4G", 2: "6G", 3: "8G"}.get(service_level, "4G")
-    min_ram = {1: "2G", 2: "3G", 3: "4G"}.get(service_level, "2G")
+    memory = " ".join(java_memory_args(service_level))
     title = f"Minecraft {build_type_name} Server {server_id}"
     bat_content = f"""@echo off
 title {title}
 echo Starting {title}...
 
 if defined MINECRAFT_JAVA_PATH (
-    "%MINECRAFT_JAVA_PATH%" -Xmx{max_ram} -Xms{min_ram} -jar "{jar_filename}" nogui
+    "%MINECRAFT_JAVA_PATH%" {memory} -jar "{jar_filename}" nogui
 ) else (
-    java -Xmx{max_ram} -Xms{min_ram} -jar "{jar_filename}" nogui
+    java {memory} -jar "{jar_filename}" nogui
 )
 
 pause

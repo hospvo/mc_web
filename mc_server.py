@@ -1,38 +1,44 @@
-﻿import os
+﻿import gzip
+import os
 import subprocess
 import psutil
 import shutil
 import secrets
 import string
-import signal
 import uuid as uuid_lib
 from datetime import datetime, timedelta
 import time
 import threading
-from flask import Blueprint, request, jsonify, current_app, abort, send_file, redirect
+from collections import deque
+from functools import wraps
+from flask import Blueprint, request, jsonify, abort, send_file, redirect
 from flask_login import login_required, current_user
-from models import db, User, Plugin, Server, PluginConfig, PluginUpdateLog, server_plugins, PlayerAccessCode, PlayerServerAccess, PlayerNotice, PlayerReport,  Mod, ModPack, MinecraftLinkCode, MinecraftPlayerIdentity, MinecraftPlaySession
-from plugin_instaler_modrinth import extract_slug_from_url, get_modrinth_plugin_info, get_download_url, handle_web_request
+from models import db, User, Plugin, Server, PluginConfig, PluginUpdateLog, server_plugins, PlayerAccessCode, PlayerServerAccess, PlayerNotice, PlayerReport, ModPack, MinecraftLinkCode, MinecraftPlayerIdentity, MinecraftPlaySession
+from http_client import download_file, url_filename
+from plugin_instaler_modrinth import extract_slug_from_url, find_version, get_modrinth_plugin_info, handle_web_request, latest_file
 from port_manager import ensure_ports_open, ensure_ports_closed, detect_unexpected_listening_ports
 import requests
 from ansi2html import Ansi2HTMLConverter
-import yaml
 from mcstatus import JavaServer
 from app_config import (
     BASE_BUILD_PATH,
     BASE_MODS_PATH,
     BASE_PLUGIN_PATH,
     BASE_SERVERS_PATH,
+    JAVA_LOADER_ARGS,
     MINECRAFT_JAVA_PATH,
+    MOD_LOADERS,
+    PLUGIN_LOADERS,
+    SERVER_STOP_TIMEOUT,
+    SERVICE_LEVELS,
 )
+from rcon import send_rcon_command
+from server_creator import java_memory_args
 
 
 
 # Base directory where all server folders will be stored
-JAVA_EXECUTABLE = MINECRAFT_JAVA_PATH or "java"
-#BASE_SERVERS_PATH = r"D:\\"
-#seznam aktuálně využitých jader
-USED_CPU = []
+JAVA_EXECUTABLE = MINECRAFT_JAVA_PATH
 total_cores = psutil.cpu_count(logical=True)  # fyzická jádra, nebo True pro logická
 
 
@@ -68,6 +74,14 @@ def get_server_paths(server_id):
         'backup_path': os.path.join(server_dir, "mcbackups"),
         'server_jar': f"server_{server_id}.jar"  # Unikátní název podle server_id
     }
+
+
+def resolve_child(parent, name):
+    """Cesta k přímé položce složky; jméno mířící mimo ni odmítne."""
+    path = os.path.realpath(os.path.join(parent, name))
+    if os.path.dirname(path) != os.path.realpath(parent):
+        raise ValueError("Neplatný název")
+    return path
 
 
 SERVER_PROPERTIES_FIELDS = {
@@ -329,9 +343,7 @@ def write_server_properties_file(properties_path, updates):
     if remaining:
         if new_lines and new_lines[-1].strip():
             new_lines.append("\n")
-        for key in SERVER_PROPERTIES_FIELDS:
-            if key in remaining:
-                new_lines.append(f"{key}={remaining[key]}\n")
+        new_lines.extend(f"{key}={value}\n" for key, value in remaining.items())
 
     temp_path = properties_path + ".tmp"
     with open(temp_path, "w", encoding="utf-8", newline="") as prop_file:
@@ -376,9 +388,6 @@ class ServerInstance:
     def release_cores(self):
         """Uvolní přiřazená jádra"""
         with self.lock:
-            for core in self.assigned_cores:
-                if core in USED_CPU:
-                    USED_CPU.remove(core)
             self.assigned_cores = []
             
     def cleanup(self):
@@ -402,11 +411,16 @@ class ServerManager:
                 self.instances[server_id] = ServerInstance(server_id)
             return self.instances[server_id]
     
-    def remove_instance(self, server_id):
-        """Odstraní instanci serveru"""
+    def assign_cores(self, server_id, count):
+        """Přidělí serveru volná jádra, nebo vrátí None, když jich není dost"""
+        instance = self.get_instance(server_id)
         with self.instances_lock:
-            if server_id in self.instances:
-                del self.instances[server_id]
+            used = {core for other in self.instances.values() for core in other.get_assigned_cores()}
+            free = [core for core in range(total_cores) if core not in used][:count]
+            if len(free) < count:
+                return None
+            instance.set_assigned_cores(free)
+            return free
 
 
 
@@ -430,88 +444,76 @@ class PluginManager:
             full_path = os.path.join(self.external_storage, dir_path)
             os.makedirs(full_path, exist_ok=True)
 
+    def get_or_download_plugin(self, slug, download_url):
+        """Vrátí plugin z knihovny podle souboru na Modrinthu, chybějící stáhne."""
+        plugin = Plugin.query.filter_by(download_url=download_url).first()
+        if plugin:
+            return plugin
+
+        version = find_version(slug, download_url)
+        info = get_modrinth_plugin_info(slug)
+        plugin = Plugin(
+            name=info["basic_info"]["slug"],
+            display_name=info["basic_info"]["title"],
+            version=version["version_number"],
+            author=", ".join(member["username"] for member in info["team"]),
+            description=info["basic_info"]["description"],
+            file_path=download_file(
+                download_url,
+                os.path.join(self.external_storage, "plugins", "core", version["id"], url_filename(download_url)),
+            ),
+            category="; ".join(info["basic_info"]["categories"]),
+            compatible_with="; ".join(version["game_versions"]),
+            download_url=download_url,
+            source="modrinth",
+        )
+        db.session.add(plugin)
+        db.session.flush()
+        return plugin
+
     def install_plugin_from_modrinth_url(self, url, server_id, user_id, download_url):
         try:
-            slug = extract_slug_from_url(url)
-            info = get_modrinth_plugin_info(slug)
-
-            # Získáme bezpečně project_id a metadata
-            project_id = info.get("basic_info", {}).get("slug") or slug
-            title = info["basic_info"].get("title") or slug
-            version = info["latest_version"].get("version_number") if info.get("latest_version") else "unknown"
-            author = info["team"][0]["username"] if info.get("team") else "unknown"
-            description = info["basic_info"].get("description") or ""
-            categories = "; ".join(info["basic_info"].get("categories", ["unknown"]))
-            compatible_with = "; ".join(info["latest_version"].get("game_versions", [])) if info.get("latest_version") else ""
-
-            # Kontrola existence pluginu podle unikátního identifikátoru (slug nebo project_id)
-            existing_plugin = Plugin.query.filter_by(name=project_id).first()
-            if existing_plugin:
-                return False, {
-                    "type": "plugin_exists",
-                    "message": f"Plugin '{title}' již existuje v databázi.",
-                    "plugin_id": existing_plugin.id,
-                    "plugin_name": existing_plugin.display_name or existing_plugin.name
-                }
-
-            # Stažení souboru s validací
-            if not download_url or not download_url.endswith(".jar"):
-                return False, "Neplatná URL – očekáván .jar soubor"
-
-            try:
-                r = requests.get(download_url, timeout=15, stream=True)
-                r.raise_for_status()
-            except Exception as e:
-                return False, f"Chyba při stahování pluginu: {str(e)}"
-
-            filename = f"{slug}-{version}.jar"
-            dest_path = os.path.join(BASE_PLUGIN_PATH, "plugins", "core", filename)
-            os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-
-            with open(dest_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=8192):
-                    if chunk:
-                        f.write(chunk)
-
-            # Přidání pluginu do DB – commit až po úspěchu instalace na server
-            plugin = Plugin(
-                name=project_id,
-                display_name=title,
-                version=version,
-                author=author,
-                description=description,
-                file_path=dest_path,
-                category=categories,
-                compatible_with=compatible_with,
-                download_url=download_url,
-                source="modrinth",
-                created_at=datetime.utcnow(),
-                updated_at=datetime.utcnow()
-            )
-            db.session.add(plugin)
-            db.session.flush()  # ještě necommitujeme
-
-            # Pokus o instalaci na server
-            success, message = self.install_plugin_to_server(
-                plugin_id=plugin.id,
-                server_id=server_id,
-                user_id=user_id
-            )
-
-            if not success:
-                db.session.rollback()
-                if os.path.exists(dest_path):
-                    os.remove(dest_path)  # uklidíme stažený soubor
-                return False, message
-
-            db.session.commit()
-            return True, f"Plugin '{title}' byl nainstalován"
-
+            plugin = self.get_or_download_plugin(extract_slug_from_url(url), download_url)
+            return self.install_plugin_to_server(plugin.id, server_id, user_id)
         except Exception as e:
             db.session.rollback()
-            return False, f"[CHYBA] {str(e)}"
+            return False, str(e)
 
-    
+    def update_plugin(self, plugin_id, server_id, user_id):
+        """Vymění plugin na serveru za nejnovější kompatibilní verzi, konfigurace zůstane."""
+        plugin = Plugin.query.get(plugin_id)
+        server = Server.query.get(server_id)
+        try:
+            download_url, _ = latest_file(plugin.name, server)
+            if download_url in (None, plugin.download_url):
+                return False, "Plugin je aktuální"
+
+            new_plugin = self.get_or_download_plugin(plugin.name, download_url)
+            replace_server_file(
+                os.path.join(get_server_paths(server_id)['server_path'], "plugins"),
+                plugin.file_path, new_plugin.file_path
+            )
+            db.session.execute(
+                server_plugins.update().where(
+                    (server_plugins.c.server_id == server_id) &
+                    (server_plugins.c.plugin_id == plugin_id)
+                ).values(plugin_id=new_plugin.id)
+            )
+            PluginConfig.query.filter_by(plugin_id=plugin_id, server_id=server_id).update({'plugin_id': new_plugin.id})
+            db.session.add(PluginUpdateLog(
+                plugin_id=new_plugin.id,
+                user_id=user_id,
+                action="update",
+                version_from=plugin.version,
+                version_to=new_plugin.version,
+                notes=f"Updated on server {server.name}"
+            ))
+            db.session.commit()
+            return True, f"Plugin aktualizován na verzi {new_plugin.version}"
+        except Exception as e:
+            db.session.rollback()
+            return False, str(e)
+
     def install_plugin_to_server(self, plugin_id, server_id, user_id):
         """Nainstaluje plugin na konkrétní server"""
         plugin = Plugin.query.get(plugin_id)
@@ -521,8 +523,8 @@ class PluginManager:
             return False, "Plugin or server not found"
 
         # Kontrola, zda již není nainstalován
-        if server.plugins.filter_by(id=plugin_id).first():
-            return False, "Plugin already installed on this server"
+        if server.plugins.filter_by(name=plugin.name).first():
+            return False, "Plugin už je na serveru nainstalovaný"
         
         try:
             # 1. Získat cesty pro server pomocí get_server_paths
@@ -598,54 +600,6 @@ class PluginManager:
             return False, str(e)
 
     
-    def update_plugin(self, plugin_id, new_file_path, user_id):
-        """Aktualizuje plugin ve všech serverech"""
-        plugin = Plugin.query.get(plugin_id)
-        if not plugin:
-            return False, "Plugin not found"
-        
-        try:
-            # 1. Vytvořit zálohu
-            backup_dir = os.path.join(self.external_storage, "backups")
-            os.makedirs(backup_dir, exist_ok=True)
-            backup_path = os.path.join(backup_dir, f"{plugin.name}_{datetime.now().strftime('%Y%m%d')}.jar")
-            shutil.copy2(plugin.file_path, backup_path)
-            
-            old_version = plugin.version
-            
-            # 2. Aktualizovat soubor pluginu
-            shutil.copy2(new_file_path, plugin.file_path)
-            
-            # 3. Aktualizovat metadata pluginu
-            # (zde byste mohli parsovat novou verzi z názvu souboru)
-            plugin.updated_at = datetime.utcnow()
-            
-            # 4. Aktualizovat plugin na všech serverech
-            for server in plugin.servers:
-                server_plugins_dir = os.path.join(BASE_PLUGIN_PATH, server.name, "plugins")
-                plugin_filename = os.path.basename(plugin.file_path)
-                dest_path = os.path.join(server_plugins_dir, plugin_filename)
-                
-                shutil.copy2(new_file_path, dest_path)
-                
-                # Zaznamenat aktualizaci
-                log_entry = PluginUpdateLog(
-                    plugin_id=plugin_id,
-                    user_id=user_id,
-                    action="update",
-                    version_from=old_version,
-                    version_to=plugin.version,
-                    notes=f"Updated on server {server.name}"
-                )
-                db.session.add(log_entry)
-            
-            db.session.commit()
-            return True, "Plugin updated on all servers"
-            
-        except Exception as e:
-            db.session.rollback()
-            return False, str(e)
-        
     def uninstall_plugin(self, plugin_id, server_id, user_id):
         """Odinstaluje plugin ze serveru"""
         plugin = Plugin.query.get(plugin_id)
@@ -720,168 +674,85 @@ class PluginManager:
             print(f"[CHYBA] Výjimka při odinstalaci pluginu: {e}")
             return False, str(e)
         
-    def check_for_updates(self, plugin_id):
-        """Zkontroluje, zda má plugin dostupnou novější verzi (aktuálně jen Modrinth)."""
-        plugin = Plugin.query.get(plugin_id)
-        if not plugin:
-            return {"update_available": False, "error": "Plugin not found"}
+    def check_for_updates(self, plugin, server):
+        """Vrátí nejnovější kompatibilní verzi z Modrinthu, pokud se liší od nainstalované."""
+        if plugin.source != "modrinth":
+            return None
+        download_url, version = latest_file(plugin.name, server)
+        return version if download_url not in (None, plugin.download_url) else None
 
-        if plugin.source != "modrinth" or not plugin.name:
-            return {"update_available": False, "error": "Update check not supported for this plugin"}
 
-        try:
-            from plugin_instaler_modrinth import get_modrinth_plugin_info
-
-            # používáme slug/project_id uložený v plugin.name
-            slug = plugin.name
-            info = get_modrinth_plugin_info(slug)
-
-            latest_version = info.get("latest_version", {})
-            latest_number = latest_version.get("version_number")
-
-            if latest_number and latest_number != plugin.version:
-                return {
-                    "update_available": True,
-                    "new_version": latest_number,
-                    "changelog": latest_version.get("changelog") or ""
-                }
-            else:
-                return {"update_available": False}
-
-        except Exception as e:
-            return {"update_available": False, "error": str(e)}
+def replace_server_file(folder, old_path, new_path):
+    """Vymění jar na serveru za novou verzi z knihovny."""
+    shutil.copy2(new_path, folder)
+    old_file = os.path.join(folder, os.path.basename(old_path))
+    if os.path.basename(old_path) != os.path.basename(new_path) and os.path.exists(old_file):
+        os.remove(old_file)
 
 
 # Globální manager pro všechny servery
 server_manager = ServerManager()
 plugin_manager = PluginManager()
 
+def find_server_process(server_id):
+    """Vrátí běžící JVM serveru, i když ji spustila předchozí instance webu."""
+    instance = server_manager.get_instance(server_id)
+    if instance.psutil_proc:
+        if instance.psutil_proc.is_running():
+            return instance.psutil_proc
+        instance.cleanup()
+
+    jar_name = get_server_paths(server_id)['server_jar']
+    matches = [
+        proc for proc in psutil.process_iter()
+        if 'java' in _safe_process_name(proc).lower() and jar_name in _safe_process_cmdline(proc)
+    ]
+    if not matches:
+        return None
+
+    try:
+        # java.exe z PATH může být jen spouštěč, skutečná JVM je ta s větší pamětí
+        proc = max(matches, key=lambda p: p.memory_info().rss)
+        affinity = proc.cpu_affinity()
+    except PSUTIL_PROCESS_ERRORS:
+        return None
+
+    instance.psutil_proc = proc
+    if len(affinity) < total_cores:
+        instance.set_assigned_cores(affinity)
+    return proc
+
+
 def get_server_status(server_id):
     """Získá stav a statistiky Minecraft serveru"""
-    paths = get_server_paths(server_id)
-    if not paths:
-        return {'status': 'error', 'message': 'Server not found'}
-
-    jar_name = paths['server_jar']
     server = Server.query.get(server_id)
     if not server:
-        return {'status': 'error', 'message': 'Server config not found'}
+        return {'status': 'error', 'message': 'Server not found'}
 
-    # Build type
-    build_type = server.build_version.build_type.name.upper() if server.build_version else "VANILLA"
-
-    # Limit CPU podle service levelu
-    CPU_max_usage = {
-        1: '100 %',
-        2: '200 %',
-        3: '300 %'
-    }.get(server.service_level, '100 %')
-
-    # Funkce pro rozpoznání Forge procesu
-    def is_forge_process(proc, jar_name):
-        cmdline_list = _safe_process_cmdline(proc)
-        cmdline = ' '.join(cmdline_list)
-        process_name = _safe_process_name(proc).lower()
-        return (
-            'java' in process_name
-            and (jar_name in cmdline
-                 or 'forge' in cmdline.lower()
-                 or any(f.endswith('.jar') and 'forge' in f.lower() for f in cmdline_list))
-        )
-
-    # --- 1) Zkontrolovat náš manager ---
     instance = server_manager.get_instance(server_id)
-    
-    # Kontrola procesu v manageru
-    if instance.psutil_proc:
-        try:
-            proc = instance.psutil_proc
-            if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
-                mem = proc.memory_info()
-                cpu = proc.cpu_percent(interval=0.1)
-
-                return {
-                    'status': 'running',
-                    'pid': proc.pid,
-                    'ram_used_mb': round(mem.rss / (1024 ** 2)),
-                    'cpu_percent': round(cpu, 1) if cpu >= 0.1 else 0.0,
-                    'since': datetime.fromtimestamp(proc.create_time()).strftime('%d.%m.%Y %H:%M'),
-                    'port': 25565,
-                    'cpu_max': CPU_max_usage,
-                    'build_type': build_type,
-                    'assigned_cores': instance.get_assigned_cores()
-                }
-        except PSUTIL_PROCESS_ERRORS:
-            # proces už neběží
-            print(f"Proces serveru {server_id} již neběží, provádím cleanup")
-            instance.cleanup()
-
-    # Kontrola Popen procesu
-    if instance.process and instance.process.poll() is None:
-        # Popen proces běží, ale psutil proces je None - najdeme ho
-        try:
-            parent = psutil.Process(instance.process.pid)
-            for child in parent.children(recursive=True):
-                try:
-                    cmdline = ' '.join(_safe_process_cmdline(child))
-                    if jar_name in cmdline or 'java' in _safe_process_name(child).lower():
-                        instance.psutil_proc = child
-                        mem = child.memory_info()
-                        cpu = child.cpu_percent(interval=0.1)
-                        
-                        return {
-                            'status': 'running',
-                            'pid': child.pid,
-                            'ram_used_mb': round(mem.rss / (1024 ** 2)),
-                            'cpu_percent': round(cpu, 1) if cpu >= 0.1 else 0.0,
-                            'since': datetime.fromtimestamp(child.create_time()).strftime('%d.%m.%Y %H:%M'),
-                            'port': 25565,
-                            'cpu_max': CPU_max_usage,
-                            'build_type': build_type,
-                            'assigned_cores': instance.get_assigned_cores()
-                        }
-                except PSUTIL_PROCESS_ERRORS:
-                    continue
-        except Exception as e:
-            print(f"Chyba při hledání procesu: {e}")
-
-    # --- 2) Fallback: hledat v systému podle jar_name ---
-    for proc in psutil.process_iter(['pid', 'name', 'create_time']):
-        try:
-            cmdline = _safe_process_cmdline(proc)
-            cmdline_str = ' '.join(cmdline) if isinstance(cmdline, (list, tuple)) else str(cmdline)
-
-            if (build_type == "FORGE" and is_forge_process(proc, jar_name)) or \
-               (build_type != "FORGE" and jar_name in cmdline_str):
-                mem = proc.memory_info()
-                cpu = proc.cpu_percent(interval=0.1)
-
-                # Aktualizovat instanci s nalezeným procesem
-                instance.psutil_proc = proc
-                
-                return {
-                    'status': 'running',
-                    'pid': proc.pid,
-                    'ram_used_mb': round(mem.rss / (1024 ** 2)),
-                    'cpu_percent': round(cpu, 1) if cpu >= 0.1 else 0.0,
-                    'since': datetime.fromtimestamp(proc.info['create_time']).strftime('%d.%m.%Y %H:%M'),
-                    'port': 25565,
-                    'cpu_max': CPU_max_usage,
-                    'build_type': build_type,
-                    'assigned_cores': instance.get_assigned_cores()
-                }
-        except PSUTIL_PROCESS_ERRORS:
-            continue
-
-    # --- 3) Pokud nic neběží ---
-    instance.cleanup()
-
-    return {
+    status = {
         'status': 'stopped',
-        'cpu_max': CPU_max_usage,
-        'build_type': build_type
+        'cpu_max': f"{SERVICE_LEVELS[server.service_level]['cores'] * 100} %",
+        'build_type': server.build_version.build_type.name.upper(),
     }
 
+    proc = find_server_process(server_id)
+    if not proc:
+        return status
+
+    try:
+        return {
+            **status,
+            'status': 'running',
+            'pid': proc.pid,
+            'ram_used_mb': round(proc.memory_info().rss / (1024 ** 2)),
+            'cpu_percent': round(proc.cpu_percent(interval=0.1), 1),
+            'since': datetime.fromtimestamp(proc.create_time()).strftime('%d.%m.%Y %H:%M'),
+            'port': server.server_port,
+            'assigned_cores': instance.get_assigned_cores(),
+        }
+    except PSUTIL_PROCESS_ERRORS:
+        return status
 
 
 def get_online_player_info(server_id):
@@ -955,7 +826,7 @@ def get_backups(server_id):
         return []
     
     backups = []
-    for entry in os.scandir(paths['backup_path']):
+    for entry in sorted(os.scandir(paths['backup_path']), key=lambda e: e.stat().st_mtime, reverse=True):
         if entry.is_dir():
             try:
                 backups.append({
@@ -965,7 +836,7 @@ def get_backups(server_id):
                 })
             except Exception as e:
                 print(f"Error reading backup {entry.name}: {e}")
-    return sorted(backups, key=lambda x: x['date'], reverse=True)
+    return backups
 
 def get_folder_size(path):
     """Recursive folder size calculation"""
@@ -977,44 +848,47 @@ def get_folder_size(path):
             total += get_folder_size(entry.path)
     return total
 
+def enable_rcon(server):
+    """Zapne RCON na TCP portu s číslem query portu (query používá jen UDP)."""
+    properties_path = get_server_properties_path(server.id)
+    password = parse_server_properties_file(properties_path).get('rcon.password')
+    write_server_properties_file(properties_path, {
+        'enable-rcon': 'true',
+        'rcon.port': server.query_port,
+        'rcon.password': password or secrets.token_urlsafe(24),
+    })
+
+
 def start_server(server_id):
     """Start a specific server"""
-    global USED_CPU
-    paths = get_server_paths(server_id)
-    if not paths:
-        return False
-    
     server = Server.query.get(server_id)
     if not server:
         return False
-    upnp_ok, fw_ok = ensure_ports_open(server_id, server.server_port, server.query_port)
-    if not (upnp_ok or fw_ok):
-        print(f"[WARN] Nepodařilo se otevřít porty pro server {server_id}")
-    
-    build_type = server.build_version.build_type.name.upper() if server.build_version else "VANILLA"
+
     instance = server_manager.get_instance(server_id)
-
-    # Kontrola, zda již server běží
-    if instance.process and instance.process.poll() is None:
-        print(f"Server {server_id} již běží")
+    for other in Server.query.all():  # po restartu webu znovu zjistí obsazená jádra
+        find_server_process(other.id)
+    if instance.psutil_proc or instance.get_assigned_cores():
+        print(f"Server {server_id} již běží nebo se právě spouští")
         return False
-    
-    try:
-        # Forge potřebuje jiné parametry
-        if build_type == "FORGE":
-            java_args = [
-                JAVA_EXECUTABLE, "-Xmx6G", "-Xms3G",
-                "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled",
-                "-XX:MaxGCPauseMillis=200", "-XX:+UnlockExperimentalVMOptions",
-                "-XX:+DisableExplicitGC", "-XX:+AlwaysPreTouch",
-                "-jar", paths['server_jar'], "nogui"
-            ]
-        else:
-            java_args = [JAVA_EXECUTABLE, "-Xmx4G", "-Xms2G", "-jar", paths['server_jar'], "nogui"]
 
-        # Spuštění serveru
+    cores = server_manager.assign_cores(server_id, SERVICE_LEVELS[server.service_level]['cores'])
+    if not cores:
+        instance.add_output_line("[WEB] Server nelze spustit: nedostatek volných jader procesoru.")
+        return False
+
+    paths = get_server_paths(server_id)
+    try:
+        enable_rcon(server)
+        if not any(ensure_ports_open(server_id, server.server_port, server.query_port)):
+            print(f"[WARN] Nepodařilo se otevřít porty pro server {server_id}")
+
         process = subprocess.Popen(
-            java_args,
+            [
+                JAVA_EXECUTABLE, *java_memory_args(server.service_level),
+                *JAVA_LOADER_ARGS.get(server.build_version.build_type.name.upper(), []),
+                "-Dstdout.encoding=UTF-8", "-jar", paths['server_jar'], "nogui",
+            ],
             cwd=paths['server_path'],
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
             stdout=subprocess.PIPE,
@@ -1022,102 +896,38 @@ def start_server(server_id):
             stdin=subprocess.PIPE,
             text=True,
             bufsize=1,
-            encoding='utf-8'
+            encoding='utf-8',
+            errors='replace'
         )
+        instance.process = process
+        instance.expected_ports = {server.server_port, server.query_port}
+        threading.Thread(target=read_console_output, args=(server_id, process), daemon=True).start()
 
         time.sleep(2)  # Dej JVM chvilku času
+        proc = find_server_process(server_id)
+        if process.poll() is not None or not proc:
+            raise RuntimeError(f"JVM skončila s kódem {process.poll()}")
 
-        if process.poll() is not None:
-            try:
-                early_output = process.stdout.read() if process.stdout else ""
-                for line in early_output.splitlines():
-                    instance.add_output_line(line.strip())
-                    print(line)
-            except Exception as output_error:
-                print(f"Chyba při čtení výstupu po pádu serveru {server_id}: {output_error}")
-
-            instance.cleanup()
-            _close_server_ports(server_id)
-            print(f"Server {server_id} se nespustil, JVM skončila s kódem {process.returncode}")
-            return False
-
-        # Najít skutečný JVM proces
-        psutil_proc = None
-        try:
-            parent = psutil.Process(process.pid)
-            for child in parent.children(recursive=True):
-                try:
-                    cmdline = ' '.join(_safe_process_cmdline(child))
-                    if paths['server_jar'] in cmdline or 'java' in _safe_process_name(child).lower():
-                        psutil_proc = child
-                        break
-                except PSUTIL_PROCESS_ERRORS:
-                    continue
-            
-            # Fallback na rodičovský proces
-            if psutil_proc is None:
-                psutil_proc = parent
-        except Exception as e:
-            print(f"Chyba při hledání procesu: {e}")
-            psutil_proc = psutil.Process(process.pid)
-
-        # Nastavení afinity (CPU core assignment)
-        if server.service_level == 1:
-            cores_to_assign = 2
-        elif server.service_level == 2:
-            cores_to_assign = 4
-        else:
-            cores_to_assign = 6
-
-        free_cores = []
-        for core in range(total_cores):
-            if core not in USED_CPU:
-                free_cores.append(core)
-            if len(free_cores) >= cores_to_assign:
-                break
-
-        if len(free_cores) < cores_to_assign:
-            print("Nedostatek volných jader!")
-            process.terminate()
-            return False
-    
-        # Přiřazení jader
-        USED_CPU.extend(free_cores)
-        try:
-            psutil_proc.cpu_affinity(free_cores)
-        except Exception as e:
-            print(f"Chyba při nastavování affinity: {e}")
-
-        # Uložení referencí
-        instance.process = process
-        instance.psutil_proc = psutil_proc
-        instance.expected_ports = {server.server_port}
-        if server.query_port:
-            instance.expected_ports.add(server.query_port)
-        instance.set_assigned_cores(free_cores)
-
-        # Start čtení konzole
-        threading.Thread(
-            target=read_console_output, 
-            args=(server_id, process),
-            daemon=True
-        ).start()
-
-        print(f"Server {server_id} úspěšně spuštěn, přiřazena jádra: {free_cores}")
+        proc.cpu_affinity(cores)
+        instance.set_assigned_cores(cores)
+        print(f"Server {server_id} úspěšně spuštěn, přiřazena jádra: {cores}")
         return True
-        
+
     except Exception as e:
         print(f"Chyba při startu serveru {server_id}: {e}")
-        # Uvolnění jader při chybě
+        instance.add_output_line(f"[WEB] Server se nepodařilo spustit: {e}")
         instance.cleanup()
+        _close_server_ports(server_id)
         return False
 
 
-def audit_server_ports(server_id, process_id):
+def audit_server_ports(server_id):
     """Warn when a running server opens ports outside its assigned pair."""
     time.sleep(5)
     instance = server_manager.get_instance(server_id)
-    unexpected_ports = detect_unexpected_listening_ports(process_id, instance.expected_ports)
+    if not instance.psutil_proc:
+        return
+    unexpected_ports = detect_unexpected_listening_ports(instance.psutil_proc.pid, instance.expected_ports)
     if not unexpected_ports:
         return
 
@@ -1147,7 +957,7 @@ def read_console_output(server_id, process):
                         instance.port_audit_done = True
                         threading.Thread(
                             target=audit_server_ports,
-                            args=(server_id, process.pid),
+                            args=(server_id,),
                             daemon=True
                         ).start()
     except Exception as e:
@@ -1161,184 +971,124 @@ def read_console_output(server_id, process):
             
         return_code = process.wait()
         print(f"Proces serveru {server_id} skončil s kódem: {return_code}")
-        instance.cleanup()
-
-def stop_server(server_id, pid=None):
-    """Stop a specific server and close its ports."""
-    instance = server_manager.get_instance(server_id)
-    
-    try:
-        # Prioritně použijeme proces z instance
-        target_pid = None
-        if instance.psutil_proc:
-            target_pid = instance.psutil_proc.pid
-        elif instance.process and instance.process.poll() is None:
-            target_pid = instance.process.pid
-        elif pid:
-            target_pid = pid
-            
-        if not target_pid:
-            print(f"Nelze najít PID pro zastavení serveru {server_id}")
+        if instance.process is process:  # po restartu už instance patří novému procesu
             instance.cleanup()
-            # I když proces není nalezen, zkusíme zavřít porty (pro jistotu)
-            _close_server_ports(server_id)
-            return True  # Už je zastavený
-            
-        # Pokus o graceful shutdown
-        if instance.process and instance.process.poll() is None:
-            try:
-                instance.process.stdin.write('stop\n')
-                instance.process.stdin.flush()
-            except Exception as e:
-                print(f"Chyba při posílání stop příkazu: {e}")
-        
-        # Wait max 30 seconds for shutdown
-        for _ in range(30):
-            if not psutil.pid_exists(target_pid):
-                instance.cleanup()
-                print(f"Server {server_id} úspěšně zastaven")
-                _close_server_ports(server_id)
-                return True
-            time.sleep(1)
-        
-        # Forceful termination if still running
-        print(f"Vynucené ukončení serveru {server_id}")
+
+def stop_server(server_id):
+    """Zastaví server příkazem stop, aby se uložil svět. Bez jeho doručení nechá server běžet."""
+    instance = server_manager.get_instance(server_id)
+    proc = find_server_process(server_id)
+
+    if proc:
+        if not send_command_to_server(server_id, 'stop'):
+            instance.add_output_line("[WEB] Příkaz stop se nepodařilo doručit, server běží dál.")
+            return False
         try:
-            proc = psutil.Process(target_pid)
-            proc.terminate()
-            proc.wait(timeout=10)
-        except (psutil.NoSuchProcess, psutil.TimeoutExpired):
-            try:
-                os.kill(target_pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-                
-        instance.cleanup()
-        _close_server_ports(server_id)
-        return True
-        
-    except Exception as e:
-        print(f"Chyba při zastavování serveru {server_id}: {e}")
-        instance.cleanup()
-        # I při chybě se pokusíme zavřít porty
-        _close_server_ports(server_id)
-        return False
+            proc.wait(timeout=SERVER_STOP_TIMEOUT)
+        except psutil.TimeoutExpired:
+            instance.add_output_line(f"[WEB] Server se neukončil do {SERVER_STOP_TIMEOUT} s, ukončuji proces.")
+            proc.kill()
+            proc.wait()
+
+    instance.cleanup()
+    _close_server_ports(server_id)
+    return True
+
 
 def _close_server_ports(server_id):
     """Pomocná funkce pro zavření portů daného serveru."""
     try:
         server = Server.query.get(server_id)
-        if server:
-            ensure_ports_closed(server.id, server.server_port, server.query_port)
-        else:
-            print(f"[WARN] Server {server_id} nebyl nalezen při zavírání portů.")
+        ensure_ports_closed(server.id, server.server_port, server.query_port)
     except Exception as e:
         print(f"[ERROR] Chyba při zavírání portů serveru {server_id}: {e}")
-    
+
+
 def restart_server(server_id):
     """Restart a specific server"""
-    status = get_server_status(server_id)
-    if status['status'] == 'running':
-        if not stop_server(server_id, status['pid']):
-            return False
-        time.sleep(5)
-    return start_server(server_id)
+    return stop_server(server_id) and start_server(server_id)
+
 
 def send_command_to_server(server_id, command):
-    """Send command to specific server"""
-    instance = server_manager.get_instance(server_id)
-    
-    if not instance.process or instance.process.poll() is not None:
-        return False
-        
+    """Pošle příkaz konzolí; serveru spuštěnému před restartem webu přes RCON."""
+    process = server_manager.get_instance(server_id).process
     try:
-        instance.process.stdin.write(command + '\n')
-        instance.process.stdin.flush()
+        if process and process.poll() is None:
+            process.stdin.write(command + '\n')
+            process.stdin.flush()
+        else:
+            properties = parse_server_properties_file(get_server_properties_path(server_id))
+            send_rcon_command(int(properties['rcon.port']), properties['rcon.password'], command)
         return True
     except Exception as e:
-        print(f"Command error for server {server_id}: {e}")
+        print(f"Command error for server {server_id}: {e!r}")
         return False
 
+
 def read_latest_logs(server_id, lines=50):
-    """Get latest logs for specific server"""
-    instance = server_manager.get_instance(server_id)
-    return instance.get_output(lines)
+    """Výstup konzole; u serveru spuštěného před restartem webu konec souboru latest.log."""
+    output = server_manager.get_instance(server_id).get_output(lines)
+    log_path = os.path.join(get_server_paths(server_id)['server_path'], "logs", "latest.log")
+    if output or not os.path.exists(log_path):
+        return output
+    with open(log_path, encoding='utf-8', errors='replace') as log_file:
+        return [line.rstrip() for line in deque(log_file, maxlen=lines)]
+
+
+def get_world_paths(server_id):
+    """Existující složky světa podle level-name (svět, nether, end)."""
+    server_path = get_server_paths(server_id)['server_path']
+    properties = parse_server_properties_file(get_server_properties_path(server_id))
+    level_name = properties.get('level-name', SERVER_PROPERTIES_FIELDS['level-name']['default'])
+    paths = [resolve_child(server_path, level_name + suffix) for suffix in ("", "_nether", "_the_end")]
+    return [path for path in paths if os.path.isdir(path)]
 
 
 def create_backup_for_server(server_id, backup_name=None):
     """Create backup for specific server"""
-    paths = get_server_paths(server_id)
-    if not paths:
-        return False, "Server not found"
-    
-    if not backup_name:
-        backup_name = f"backup_{datetime.now().strftime('%Y%m%d_%H%M')}"
-    
+    backup_root = get_server_paths(server_id)['backup_path']
+    backup_name = backup_name or f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
     try:
-        # Folders to backup
-        worlds_to_backup = ["world", "world_nether", "world_the_end"]
-        
-        # Backup path
-        backup_path = os.path.join(paths['backup_path'], backup_name)
-        os.makedirs(backup_path, exist_ok=True)
-        
-        # Check disk space
-        total_size = 0
-        for world in worlds_to_backup:
-            world_path = os.path.join(paths['server_path'], world)
-            if os.path.exists(world_path):
-                total_size += get_folder_size(world_path)
-        
-        free_space = shutil.disk_usage(paths['backup_path']).free
-        if free_space < total_size * 1.2:  # 20% buffer
-            raise Exception("Not enough disk space for backup")
-            
-        # Backup each world
-        for world in worlds_to_backup:
-            world_path = os.path.join(paths['server_path'], world)
-            if os.path.exists(world_path):
-                shutil.copytree(
-                    world_path,
-                    os.path.join(backup_path, world),
-                    dirs_exist_ok=True
-                )
-        
+        backup_path = resolve_child(backup_root, backup_name)
+        worlds = get_world_paths(server_id)
+        if not worlds:
+            raise FileNotFoundError("Server ještě nemá vygenerovaný svět")
+
+        os.makedirs(backup_root, exist_ok=True)
+        total_size = sum(get_folder_size(world) for world in worlds)
+        if shutil.disk_usage(backup_root).free < total_size * 1.2:  # 20% buffer
+            raise OSError("Not enough disk space for backup")
+
+        os.mkdir(backup_path)
+        for world in worlds:
+            shutil.copytree(world, os.path.join(backup_path, os.path.basename(world)))
         return True, backup_path
+    except FileExistsError:
+        return False, "Záloha s tímto názvem už existuje"
     except Exception as e:
         print(f"Backup failed for server {server_id}: {e}")
         return False, str(e)
-    
+
+
 def restore_backup_for_server(server_id, backup_name):
     """Restore backup for specific server"""
     paths = get_server_paths(server_id)
-    if not paths:
-        return False, "Server not found"
-    
     try:
-        backup_path = os.path.join(paths['backup_path'], backup_name)
-        if not os.path.exists(backup_path):
-            raise FileNotFoundError(f"Backup {backup_name} doesn't exist")
-            
-        # Worlds to restore
-        worlds_to_restore = ["world", "world_nether", "world_the_end"]
-        
-        # Restore each world
-        for world in worlds_to_restore:
-            src_path = os.path.join(backup_path, world)
-            dst_path = os.path.join(paths['server_path'], world)
-            
-            if os.path.exists(src_path):
-                # Delete existing world if exists
-                if os.path.exists(dst_path):
-                    shutil.rmtree(dst_path)
-                
-                # Copy backup
-                shutil.copytree(src_path, dst_path)
-        
+        backup_path = resolve_child(paths['backup_path'], backup_name)
+        for world in os.listdir(backup_path):
+            world_path = os.path.join(paths['server_path'], world)
+            restored_path = world_path + ".restore"
+            shutil.rmtree(restored_path, ignore_errors=True)
+            shutil.copytree(os.path.join(backup_path, world), restored_path)
+            if os.path.exists(world_path):  # dosavadní svět mazat až po úspěšném zkopírování
+                shutil.rmtree(world_path)
+            os.rename(restored_path, world_path)
         return True, "All worlds restored successfully"
     except Exception as e:
         return False, str(e)
-    
+
+
 def delete_backup_for_server(server_id, backup_name):
     """Delete backup for specific server"""
     paths = get_server_paths(server_id)
@@ -1346,7 +1096,7 @@ def delete_backup_for_server(server_id, backup_name):
         return False, "Server not found"
     
     try:
-        backup_path = os.path.join(paths['backup_path'], backup_name)
+        backup_path = resolve_child(paths['backup_path'], backup_name)
         if not os.path.exists(backup_path):
             raise FileNotFoundError(f"Backup {backup_name} doesn't exist")
             
@@ -1365,14 +1115,8 @@ def get_disk_usage_for_server(server_id):
     if not paths:
         return None
     
-    # Set max capacity based on service level
-    if server.service_level == 1:
-        MAX_CAPACITY = 20 * 1024**3  # 20 GB
-    elif server.service_level == 2:
-        MAX_CAPACITY = 30 * 1024**3  # 30 GB
-    else:  # level 3
-        MAX_CAPACITY = 50 * 1024**3  # 50 GB
-    
+    MAX_CAPACITY = SERVICE_LEVELS[server.service_level]['disk_gb'] * 1024**3
+
     # Server folder size
     server_size = get_folder_size(paths['server_path']) if os.path.exists(paths['server_path']) else 0
     
@@ -1404,8 +1148,8 @@ def all_servers_status_api():
     """Vrátí stavy všech serverů uživatele v jednom requestu"""
     user = current_user
     
-    # Získat všechny servery uživatele
-    owned = user.owned_servers
+    # Superadmin vidí na dashboardu všechny servery
+    owned = Server.query.all() if user.is_superadmin else user.owned_servers
     admin_only = user.admin_of_servers.filter(Server.owner_id != user.id).all()
     all_servers = list(owned) + admin_only
     
@@ -1415,205 +1159,6 @@ def all_servers_status_api():
         statuses[server.id] = status
     
     return jsonify(statuses)
-
-# API endpoints
-@server_api.route('/api/server/status', methods=['GET'])
-@login_required
-def server_status_api():
-    # Podpora pro query parametry i JSON tělo
-    if request.is_json:
-        data = request.get_json()
-        server_id = data.get('server_id') if data else None
-    else:
-        server_id = request.args.get('server_id', type=int)
-    
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-    
-    status = get_server_status(server_id)
-
-    if status['status'] == 'running':
-        player_info = get_online_player_info(server_id)
-        status['players'] = player_info["count"]
-        status['player_names'] = player_info["names"]
-    else:
-        status['players'] = 0
-        status['player_names'] = []
-    
-    return jsonify(status)
-
-
-@server_api.route('/api/server/info', methods=['GET'])
-@login_required
-def get_server_info():
-    # Podpora pro query parametry i JSON tělo
-    if request.is_json:
-        data = request.get_json()
-        server_id = data.get('server_id') if data else None
-    else:
-        server_id = request.args.get('server_id', type=int)
-    
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-
-    server = Server.query.get(server_id)
-    if not server:
-        return jsonify({'error': 'Server not found'}), 404
-
-    return jsonify({
-        "server_loader": server.build_version.build_type.name,  # např. "Paper"
-        "mc_version": server.build_version.mc_version,          # např. "1.20.1"
-        "server_port": server.server_port                       # např. 25565
-    })
-    
-
-
-@server_api.route('/api/server/backups', methods=['GET'])
-@login_required
-def server_backups_api():
-    # Podpora pro query parametry i JSON tělo
-    if request.is_json:
-        data = request.get_json()
-        server_id = data.get('server_id') if data else None
-    else:
-        server_id = request.args.get('server_id', type=int)
-    
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-    
-    return jsonify(get_backups(server_id))
-
-@server_api.route('/api/server/start', methods=['POST'])
-@login_required
-def start_server_api():
-    # Přijímáme JSON tělo
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'Missing JSON body'}), 400
-    
-    server_id = data.get('server_id')
-    if not server_id:
-        return jsonify({'error': 'Missing server_id in JSON body'}), 400
-    
-    success = start_server(server_id)
-    return jsonify({'success': success})
-
-@server_api.route('/api/server/stop', methods=['POST'])
-@login_required
-def stop_server_api():
-    # Přijímáme JSON tělo
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'Missing JSON body'}), 400
-    
-    server_id = data.get('server_id')
-    if not server_id:
-        return jsonify({'error': 'Missing server_id in JSON body'}), 400
-    
-    status = get_server_status(server_id)
-    if status['status'] == 'running':
-        success = stop_server(server_id, status['pid'])
-        return jsonify({'success': success})
-    return jsonify({'error': 'Server is not running'}), 400
-
-@server_api.route('/api/server/restart', methods=['POST'])
-@login_required
-def restart_server_api():
-    # Přijímáme JSON tělo
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'Missing JSON body'}), 400
-    
-    server_id = data.get('server_id')
-    if not server_id:
-        return jsonify({'error': 'Missing server_id in JSON body'}), 400
-    
-    status = get_server_status(server_id)
-    if status['status'] == 'running':
-        stop_success = stop_server(server_id, status['pid'])
-        if not stop_success:
-            return jsonify({'error': 'Failed to stop server'}), 500
-        time.sleep(5)
-    
-    start_success = start_server(server_id)
-    return jsonify({'success': start_success})
-
-@login_required
-@server_api.route('/api/server/logs')
-def server_logs_api():
-    server_id = request.args.get('server_id', type=int)
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-
-    lines = request.args.get('lines', default=50, type=int)
-    ansi_lines = read_latest_logs(server_id, lines)  # předpokládám, že to vrací list řádků s ANSI kódy
-
-    # Spojíme řádky do jednoho textu
-    ansi_text = "\n".join(ansi_lines)
-
-    conv = Ansi2HTMLConverter(inline=True)
-    html_text = conv.convert(ansi_text, full=False)
-
-    return jsonify({"html": html_text})
-
-@server_api.route('/api/server/old-logs')
-@login_required
-def list_old_logs():
-    server_id = request.args.get('server_id')
-    paths = get_server_paths(server_id)
-    if not paths:
-        return jsonify([])
-
-    logs_dir = os.path.join(paths['server_path'], "logs")
-    if not os.path.exists(logs_dir):
-        return jsonify([])
-
-    logs = sorted(
-        [f for f in os.listdir(logs_dir) if f.endswith((".log", ".log.gz"))],
-        reverse=True
-    )
-    return jsonify(logs)
-
-
-@server_api.route('/api/server/old-logs/view')
-@login_required
-def view_old_log():
-    server_id = request.args.get('server_id')
-    filename = request.args.get('filename')
-    paths = get_server_paths(server_id)
-    if not paths or not filename:
-        abort(400)
-
-    log_path = os.path.join(paths['server_path'], "logs", filename)
-    if not os.path.exists(log_path):
-        abort(404)
-
-    # Pokud je soubor komprimovaný
-    if filename.endswith('.gz'):
-        import gzip
-        with gzip.open(log_path, 'rt', encoding='utf-8', errors='ignore') as f:
-            content = f.read()
-    else:
-        with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
-            content = f.read()
-
-    return jsonify({"name": filename, "content": content})
-
-@server_api.route('/api/server/command', methods=['POST'])
-@login_required
-def send_command_api():
-    server_id = request.args.get('server_id', type=int)
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-    
-    data = request.get_json()
-    command = data.get('command')
-    if not command:
-        return jsonify({'error': 'Missing command'}), 400
-    
-    success = send_command_to_server(server_id, command)
-    return jsonify({'success': success})
-
 
 def get_json_body():
     return request.get_json(silent=True) or {}
@@ -1627,42 +1172,146 @@ def get_server_id_from_request():
         return None
 
 
+def server_manager_required(view):
+    """Pustí dál jen správce serveru z požadavku a předá view ověřené server_id."""
+    @wraps(view)
+    @login_required
+    def wrapper():
+        server_id = get_server_id_from_request()
+        if not server_id:
+            return jsonify({'error': 'Missing server_id'}), 400
+        if not user_can_manage_server(Server.query.get_or_404(server_id)):
+            abort(403)
+        return view(server_id)
+    return wrapper
+
+
+# API endpoints
+@server_api.route('/api/server/status', methods=['GET'])
+@server_manager_required
+def server_status_api(server_id):
+    status = get_server_status(server_id)
+
+    if status['status'] == 'running':
+        player_info = get_online_player_info(server_id)
+        status['players'] = player_info["count"]
+        status['player_names'] = player_info["names"]
+    else:
+        status['players'] = 0
+        status['player_names'] = []
+
+    return jsonify(status)
+
+
+@server_api.route('/api/server/info', methods=['GET'])
+@server_manager_required
+def get_server_info(server_id):
+    server = Server.query.get(server_id)
+    return jsonify({
+        "server_loader": server.build_version.build_type.name,  # např. "Paper"
+        "mc_version": server.build_version.mc_version,          # např. "1.20.1"
+        "server_port": server.server_port                       # např. 25565
+    })
+
+
+@server_api.route('/api/server/backups', methods=['GET'])
+@server_manager_required
+def server_backups_api(server_id):
+    return jsonify(get_backups(server_id))
+
+
+@server_api.route('/api/server/start', methods=['POST'])
+@server_manager_required
+def start_server_api(server_id):
+    return jsonify({'success': start_server(server_id)})
+
+
+@server_api.route('/api/server/stop', methods=['POST'])
+@server_manager_required
+def stop_server_api(server_id):
+    if get_server_status(server_id)['status'] != 'running':
+        return jsonify({'error': 'Server is not running'}), 400
+    return jsonify({'success': stop_server(server_id)})
+
+
+@server_api.route('/api/server/restart', methods=['POST'])
+@server_manager_required
+def restart_server_api(server_id):
+    return jsonify({'success': restart_server(server_id)})
+
+
+@server_api.route('/api/server/logs')
+@server_manager_required
+def server_logs_api(server_id):
+    lines = request.args.get('lines', default=50, type=int)
+    ansi_text = "\n".join(read_latest_logs(server_id, lines))
+    return jsonify({"html": Ansi2HTMLConverter(inline=True).convert(ansi_text, full=False)})
+
+
+@server_api.route('/api/server/old-logs')
+@server_manager_required
+def list_old_logs(server_id):
+    logs_dir = os.path.join(get_server_paths(server_id)['server_path'], "logs")
+    if not os.path.exists(logs_dir):
+        return jsonify([])
+
+    logs = sorted(
+        [f for f in os.listdir(logs_dir) if f.endswith((".log", ".log.gz"))],
+        reverse=True
+    )
+    return jsonify(logs)
+
+
+@server_api.route('/api/server/old-logs/view')
+@server_manager_required
+def view_old_log(server_id):
+    logs_dir = os.path.join(get_server_paths(server_id)['server_path'], "logs")
+    filename = request.args.get('filename', '')
+    try:
+        log_path = resolve_child(logs_dir, filename)
+    except ValueError:
+        abort(400)
+    if not os.path.isfile(log_path):
+        abort(404)
+
+    open_log = gzip.open if filename.endswith('.gz') else open
+    with open_log(log_path, 'rt', encoding='utf-8', errors='ignore') as f:
+        return jsonify({"name": filename, "content": f.read()})
+
+
+@server_api.route('/api/server/command', methods=['POST'])
+@server_manager_required
+def send_command_api(server_id):
+    command = get_json_body().get('command')
+    if not command:
+        return jsonify({'error': 'Missing command'}), 400
+    return jsonify({'success': send_command_to_server(server_id, command)})
+
+
 @server_api.route('/api/server/backups/create', methods=['POST'])
 @server_api.route('/api/server/backup/create', methods=['POST'])
-@login_required
-def create_backup_api():
-    data = get_json_body()
-    server_id = get_server_id_from_request()
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-    
-    status = get_server_status(server_id)
-    if status['status'] == 'running':
+@server_manager_required
+def create_backup_api(server_id):
+    if get_server_status(server_id)['status'] == 'running':
         return jsonify({'success': False, 'error': 'Server must be stopped to create backup'}), 400
-    
-    backup_name = data.get('name', None)
-    success, result = create_backup_for_server(server_id, backup_name)
+
+    success, result = create_backup_for_server(server_id, get_json_body().get('name'))
     if success:
         return jsonify({'success': True, 'backup_path': result})
     return jsonify({'success': False, 'error': result}), 400
 
+
 @server_api.route('/api/server/backups/restore', methods=['POST'])
 @server_api.route('/api/server/backup/restore', methods=['POST'])
-@login_required
-def restore_backup_api():
-    data = get_json_body()
-    server_id = get_server_id_from_request()
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-    
-    backup_name = data.get('name')
+@server_manager_required
+def restore_backup_api(server_id):
+    backup_name = get_json_body().get('name')
     if not backup_name:
         return jsonify({'error': 'Missing backup name'}), 400
-    
-    status = get_server_status(server_id)
-    if status['status'] == 'running':
+
+    if get_server_status(server_id)['status'] == 'running':
         return jsonify({'error': 'Server must be stopped to restore backup'}), 400
-    
+
     success, message = restore_backup_for_server(server_id, backup_name)
     if success:
         return jsonify({'success': True})
@@ -1671,33 +1320,22 @@ def restore_backup_api():
 
 @server_api.route('/api/server/backups/delete', methods=['POST'])
 @server_api.route('/api/server/backup/delete', methods=['POST'])
-@login_required
-def delete_backup_api():
-    data = get_json_body()
-    server_id = get_server_id_from_request()
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-    
-    backup_name = data.get('name')
+@server_manager_required
+def delete_backup_api(server_id):
+    backup_name = get_json_body().get('name')
     if not backup_name:
         return jsonify({'error': 'Missing backup name'}), 400
-    
+
     success, message = delete_backup_for_server(server_id, backup_name)
     if success:
         return jsonify({'success': True})
     return jsonify({'success': False, 'error': message}), 400
 
+
 @server_api.route('/api/server/disk-usage')
-@login_required
-def disk_usage_api():
-    server_id = request.args.get('server_id', type=int)
-    if not server_id:
-        return jsonify({'error': 'Missing server_id'}), 400
-    
-    usage = get_disk_usage_for_server(server_id)
-    if not usage:
-        return jsonify({'error': 'Server not found'}), 404
-    return jsonify(usage)
+@server_manager_required
+def disk_usage_api(server_id):
+    return jsonify(get_disk_usage_for_server(server_id))
 
 
 @server_api.route('/api/server/properties', methods=['GET'])
@@ -1778,15 +1416,14 @@ def update_server_properties_api():
     return jsonify({
         'success': True,
         'message': 'server.properties ulozen',
-        'properties': parse_server_properties_file(properties_path),
+        'properties': updates,
         'path': properties_path
     })
 
 @server_api.route('/api/server/admins', methods=['GET'])
-@login_required
-def get_server_admins():
-    server_id = request.args.get('server_id', type=int)
-    server = Server.query.get_or_404(server_id)
+@server_manager_required
+def get_server_admins(server_id):
+    server = Server.query.get(server_id)
 
     is_owner = server.owner_id == current_user.id
     admins = [{'email': admin.email, 'user_id': admin.id} for admin in server.admins]
@@ -1849,7 +1486,7 @@ def get_player_reports():
         return jsonify({'error': 'Missing server_id'}), 400
 
     server = Server.query.get_or_404(server_id)
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
 
     reports = PlayerReport.query.filter_by(server_id=server_id).order_by(
@@ -1873,7 +1510,7 @@ def manage_player_report(report_id):
     report = PlayerReport.query.get_or_404(report_id)
     server = report.server
 
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
 
     if request.method == 'DELETE':
@@ -1905,21 +1542,15 @@ def get_server_build_type():
     server = Server.query.get_or_404(server_id)
     
     # Ověření přístupu
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
     
     build_type = server.build_version.build_type.name if server.build_version else "UNKNOWN"
     
     return jsonify({
         'build_type': build_type,
-        'is_mod_server': build_type.upper() in [
-            'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'BABRIC', 'BTA',
-            'JAVA_AGENT', 'LEGACY_FABRIC', 'LITELOADER', 'MODLOADER',
-            'NILLOADER', 'ORNITHE', 'RIFT', 'RISUGAMI'
-        ],
-        'is_plugin_server': build_type.upper() in [
-            'BUKKIT', 'FOLIA', 'PAPER', 'PURPUR', 'SPIGOT', 'SPONGE'
-        ]
+        'is_mod_server': is_mod_server(server),
+        'is_plugin_server': build_type.upper() in PLUGIN_LOADERS
     })
 
 
@@ -1934,7 +1565,7 @@ def get_installed_plugins():
     server = Server.query.get_or_404(server_id)
     
     # Ověření přístupu
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
     
     plugins = []
@@ -2000,7 +1631,7 @@ def install_plugin():
     plugin = Plugin.query.get_or_404(plugin_id)
     
     # Ověření přístupu
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
     
     # Kontrola, zda již není nainstalován
@@ -2038,7 +1669,7 @@ def uninstall_plugin():
     plugin = Plugin.query.get_or_404(plugin_id)
     
     # Ověření přístupu
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
     
     # Kontrola, zda je nainstalován
@@ -2071,22 +1702,37 @@ def check_plugin_updates():
     server = Server.query.get_or_404(server_id)
 
     # Ověření přístupu
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
 
     updates = []
     for plugin in server.plugins:
-        update_info = plugin_manager.check_for_updates(plugin.id)
-        if update_info.get('update_available'):
+        try:
+            version = plugin_manager.check_for_updates(plugin, server)
+        except requests.RequestException as e:
+            print(f"Kontrola aktualizace pluginu {plugin.name} selhala: {e}")
+            continue
+        if version:
             updates.append({
                 'plugin_id': plugin.id,
                 'name': plugin.display_name or plugin.name,
                 'current_version': plugin.version,
-                'new_version': update_info.get('new_version'),
-                'changelog': update_info.get('changelog', "")
+                'new_version': version['version_number'],
+                'changelog': version['changelog']
             })
 
     return jsonify(updates)
+
+
+@server_api.route('/api/plugins/update', methods=['POST'])
+@server_manager_required
+def update_plugin(server_id):
+    plugin = Server.query.get(server_id).plugins.filter_by(id=get_json_body().get('plugin_id')).first_or_404()
+    if find_server_process(server_id):
+        return jsonify({'success': False, 'error': 'Před aktualizací server vypněte'}), 400
+
+    success, message = plugin_manager.update_plugin(plugin.id, server_id, current_user.id)
+    return jsonify({'success': success, 'message' if success else 'error': message}), 200 if success else 400
 
 
 @server_api.route('/api/plugins/install-from-url', methods=['POST'])
@@ -2110,7 +1756,7 @@ def install_plugin_from_url():
 
     # Ověření vlastnictví serveru
     server = Server.query.get_or_404(server_id)
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
 
     # Volání funkce pro instalaci
@@ -2123,29 +1769,13 @@ def install_plugin_from_url():
 
     if success:
         return jsonify({'success': True, 'message': result})
-    else:
-        # Speciální ošetření pro existující plugin
-        if isinstance(result, dict) and result.get("type") == "plugin_exists":
-            return jsonify({
-                'success': False,
-                'error': result["message"],
-                'plugin_exists': True,
-                'plugin_id': result["plugin_id"],
-                'plugin_name': result["plugin_name"]
-            }), 409  # HTTP 409 Conflict
-        else:
-            return jsonify({
-                'success': False,
-                'error': result["message"] if isinstance(result, dict) else result
-            }), 400
-        
+    return jsonify({'success': False, 'error': result}), 400
+
+
 @server_api.route("/api/plugins/get-download-info", methods=["POST"])
-@login_required
-def get_plugin_download_info():
-    data = request.get_json()
-    url = data.get("url")
-    server_id = data.get("server_id")
-    return jsonify(handle_web_request(url, server_id))
+@server_manager_required
+def get_plugin_download_info(server_id):
+    return jsonify(handle_web_request(get_json_body().get("url"), Server.query.get(server_id)))
 
 
 @server_api.route('/api/server/player-access/generate-code', methods=['POST'])
@@ -2158,7 +1788,7 @@ def generate_player_access_code():
     server = Server.query.get_or_404(server_id)
     
     # Ověření, že uživatel je admin/owner
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
     
     # Generování unikátního kódu
@@ -2194,7 +1824,7 @@ def list_player_access_codes():
     server_id = request.args.get('server_id')
     server = Server.query.get_or_404(server_id)
     
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         abort(403)
     
     codes = PlayerAccessCode.query.filter_by(server_id=server_id).order_by(PlayerAccessCode.created_at.desc()).all()
@@ -2225,7 +1855,7 @@ def revoke_player_access_code():
     server = access_code.server
     
     # Ověření, že uživatel je admin/owner
-    if server.owner_id != current_user.id and current_user not in server.admins:
+    if not user_can_manage_server(server):
         return jsonify({'success': False, 'error': 'Nemáte oprávnění'}), 403
     
     access_code.is_active = False
@@ -2600,18 +2230,7 @@ def minecraft_session_end():
 
 def is_mod_server(server):
     """Zkontroluje, zda server podporuje módy"""
-    if not server.build_version or not server.build_version.build_type:
-        return False
-    
-    build_type = server.build_version.build_type.name.upper()
-    mod_builds = [
-        'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'BABRIC', 'BTA',
-        'JAVA_AGENT', 'LEGACY_FABRIC', 'LITELOADER', 'MODLOADER',
-        'NILLOADER', 'ORNITHE', 'RIFT', 'RISUGAMI'
-    ]
-    return build_type in mod_builds
-
-
+    return server.build_version.build_type.name.upper() in MOD_LOADERS
 
 
 ############################ player API

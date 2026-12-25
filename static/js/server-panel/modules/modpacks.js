@@ -2,7 +2,7 @@
 import { API_ENDPOINTS } from '../core/constants.js';
 import { api } from '../core/api.js';
 import { eventBus, EVENTS } from '../core/event-bus.js';
-import { getCurrentServerId, formatSize } from '../core/utils.js';
+import { escapeHtml, getCurrentServerId, formatSize } from '../core/utils.js';
 
 class ModpacksManager {
     constructor() {
@@ -185,9 +185,9 @@ class ModpacksManager {
                     <input type="checkbox" id="mod-${mod.id}" value="${mod.id}" class="mod-checkbox"
                            title="Vybrat mod" aria-label="Vybrat mod">
                     <label class="mod-info" for="mod-${mod.id}">
-                        <span class="mod-name">${mod.display_name}</span>
-                        <span class="mod-version">v${mod.version}</span>
-                        ${mod.description ? `<div class="mod-description">${mod.description}</div>` : ''}
+                        <span class="mod-name">${escapeHtml(mod.display_name)}</span>
+                        <span class="mod-version">v${escapeHtml(mod.version)}</span>
+                        ${mod.description ? `<div class="mod-description">${escapeHtml(mod.description)}</div>` : ''}
                     </label>
                 `;
                 checklist.appendChild(modItem);
@@ -232,9 +232,9 @@ class ModpacksManager {
                 packElement.innerHTML = `
                     <div class="modpack-header">
                         <div>
-                            <h5 class="modpack-title">${pack.name}</h5>
+                            <h5 class="modpack-title">${escapeHtml(pack.name)}</h5>
                             <div class="modpack-meta">
-                                Vytvořil ${pack.author} • ${pack.created_at}
+                                Vytvořil ${escapeHtml(pack.author)} • ${pack.created_at}
                             </div>
                         </div>
                         <div class="modpack-actions">
@@ -246,7 +246,7 @@ class ModpacksManager {
                             </button>
                         </div>
                     </div>
-                    ${pack.description ? `<div class="modpack-description">${pack.description}</div>` : ''}
+                    ${pack.description ? `<div class="modpack-description">${escapeHtml(pack.description)}</div>` : ''}
                     <div class="modpack-stats">
                         <span class="modpack-stat">
                             <i class="fas fa-cube"></i> ${pack.mod_count} módů
@@ -262,7 +262,7 @@ class ModpacksManager {
                         <h6>Obsažené módy:</h6>
                         <div class="mods-preview-list">
                             ${pack.mods.slice(0, 8).map(mod =>
-                    `<span class="mod-badge">${mod.name} v${mod.version}</span>`
+                    `<span class="mod-badge">${escapeHtml(mod.name)} v${escapeHtml(mod.version)}</span>`
                 ).join('')}
                             ${pack.mods.length > 8 ? `<span class="mod-badge">+${pack.mods.length - 8} dalších</span>` : ''}
                         </div>
@@ -395,11 +395,11 @@ class ModpacksManager {
                 <h5><i class="fas fa-edit"></i> Úprava modpacku</h5>
                 <div class="form-group">
                     <label for="edit-name-${packId}">Název:</label>
-                    <input type="text" id="edit-name-${packId}" class="form-control" value="${pack.name}">
+                    <input type="text" id="edit-name-${packId}" class="form-control" value="${escapeHtml(pack.name)}">
                 </div>
                 <div class="form-group">
                     <label for="edit-description-${packId}">Popis:</label>
-                    <textarea id="edit-description-${packId}" class="form-control" rows="2">${pack.description || ''}</textarea>
+                    <textarea id="edit-description-${packId}" class="form-control" rows="2">${escapeHtml(pack.description || '')}</textarea>
                 </div>
                 <div class="form-group">
                     <label>Vyberte módy:</label>
@@ -411,9 +411,9 @@ class ModpacksManager {
                                        class="mod-checkbox"
                                        title="Vybrat mod" aria-label="Vybrat mod">
                                 <label class="mod-info" for="edit-mod-${mod.id}-${packId}">
-                                    <span class="mod-name">${mod.display_name}</span>
-                                    <span class="mod-version">v${mod.version}</span>
-                                    ${mod.description ? `<div class="mod-description">${mod.description}</div>` : ''}
+                                    <span class="mod-name">${escapeHtml(mod.display_name)}</span>
+                                    <span class="mod-version">v${escapeHtml(mod.version)}</span>
+                                    ${mod.description ? `<div class="mod-description">${escapeHtml(mod.description)}</div>` : ''}
                                 </label>
                             </div>
                         `).join('')}

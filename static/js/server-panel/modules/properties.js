@@ -1,6 +1,6 @@
 import { API_ENDPOINTS } from '../core/constants.js';
 import { eventBus, EVENTS } from '../core/event-bus.js';
-import { getCurrentServerId } from '../core/utils.js';
+import { escapeHtml, getCurrentServerId } from '../core/utils.js';
 
 const PROPERTY_GROUPS = [
     {
@@ -106,7 +106,7 @@ class PropertiesManager {
                 <div class="properties-empty">
                     <i class="fas fa-file-circle-exclamation"></i>
                     <strong>server.properties se nepodarilo nacist</strong>
-                    <span>${this.escapeHtml(error.message)}</span>
+                    <span>${escapeHtml(error.message)}</span>
                 </div>
             `;
             if (status) this.setStatus('Chyba pri nacitani nastaveni', 'error');
@@ -140,7 +140,7 @@ class PropertiesManager {
 
         if (spec.type === 'bool') {
             return `
-                <label class="property-toggle" title="${this.escapeHtml(PROPERTY_TOOLTIPS[key] || key)}">
+                <label class="property-toggle" title="${escapeHtml(PROPERTY_TOOLTIPS[key] || key)}">
                     <input type="checkbox" data-property-key="${key}" ${value === 'true' ? 'checked' : ''}>
                     <span>
                         <strong>${label}</strong>
@@ -155,7 +155,7 @@ class PropertiesManager {
                 <option value="${choice}" ${choice === value ? 'selected' : ''}>${choice}</option>
             `).join('');
             return `
-                <label class="property-field" title="${this.escapeHtml(PROPERTY_TOOLTIPS[key] || key)}">
+                <label class="property-field" title="${escapeHtml(PROPERTY_TOOLTIPS[key] || key)}">
                     <span>${label}</span>
                     <select class="form-control" data-property-key="${key}">${options}</select>
                     <small>${key}</small>
@@ -168,9 +168,9 @@ class PropertiesManager {
             : 'type="text"';
 
         return `
-            <label class="property-field" title="${this.escapeHtml(PROPERTY_TOOLTIPS[key] || key)}">
+            <label class="property-field" title="${escapeHtml(PROPERTY_TOOLTIPS[key] || key)}">
                 <span>${label}</span>
-                <input class="form-control" ${attrs} value="${this.escapeHtml(value)}" data-property-key="${key}">
+                <input class="form-control" ${attrs} value="${escapeHtml(value)}" data-property-key="${key}">
                 <small>${key}</small>
             </label>
         `;
@@ -238,14 +238,6 @@ class PropertiesManager {
         if (!status) return;
         status.textContent = message;
         status.className = `properties-status ${type}`;
-    }
-
-    escapeHtml(value) {
-        return String(value)
-            .replaceAll('&', '&amp;')
-            .replaceAll('<', '&lt;')
-            .replaceAll('>', '&gt;')
-            .replaceAll('"', '&quot;');
     }
 }
 

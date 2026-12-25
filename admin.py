@@ -1,6 +1,10 @@
 from flask import Blueprint, render_template, request, jsonify, abort, current_app
 from flask_login import login_required, current_user
-from models import db, User, Server, BuildType, BuildVersion, Plugin, Mod
+from models import (
+    db, User, Server, BuildType, BuildVersion, Plugin, Mod, ModPack, ModUpdateLog, PluginUpdateLog,
+    MinecraftPlayerIdentity, MinecraftPlaySession, PlayerAccessCode, PlayerNotice, PlayerReport,
+    PlayerServerAccess, mod_pack_mods,
+)
 from mc_server import (
     get_server_status,
     start_server,
@@ -9,43 +13,33 @@ from mc_server import (
     total_cores,
     JAVA_EXECUTABLE,
 )
+from functools import wraps
 import subprocess
-import sys
 import os
 import re
-from server_creator import SERVICE_LEVELS, create_server_from_payload
-
-try:
-    import psutil
-except ImportError:
-    psutil = None
+from app_config import SERVICE_LEVELS
+from server_creator import create_server_from_payload
+from sync_fabric import run_sync as sync_fabric
+from sync_folia import run_sync as sync_folia
+from sync_forge import run_sync as sync_forge
+from sync_paper import run_sync as sync_paper
 
 admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
 
+BUILD_SYNCS = {'PAPER': sync_paper, 'FOLIA': sync_folia, 'FABRIC': sync_fabric, 'FORGE': sync_forge}
+
 def _build_cpu_affinity_summary(servers):
-    cores = [{'index': index, 'servers': []} for index in range(total_cores or 0)]
+    cores = [{'index': index, 'servers': []} for index in range(total_cores)]
 
     for server in servers:
-        status = get_server_status(server.id)
-        assigned_cores = status.get('assigned_cores') or []
-
-        if not assigned_cores and psutil and status.get('status') == 'running' and status.get('pid'):
-            try:
-                affinity = psutil.Process(status['pid']).cpu_affinity()
-                if len(affinity) < (total_cores or len(affinity)):
-                    assigned_cores = affinity
-            except Exception:
-                assigned_cores = []
-
-        for core in assigned_cores:
-            if isinstance(core, int) and 0 <= core < len(cores):
-                cores[core]['servers'].append(server.name)
+        for core in get_server_status(server.id).get('assigned_cores', []):
+            cores[core]['servers'].append(server.name)
 
     used_count = sum(1 for core in cores if core['servers'])
     return {
         'total': len(cores),
         'used': used_count,
-        'free': max(len(cores) - used_count, 0),
+        'free': len(cores) - used_count,
         'cores': cores,
     }
 
@@ -80,7 +74,6 @@ def _get_java_runtime_info():
         }
 
 def admin_required(f):
-    from functools import wraps
     @wraps(f)
     def decorated(*args, **kwargs):
         if not current_user.is_authenticated or not current_user.is_superadmin:
@@ -152,6 +145,7 @@ def create_server():
 @login_required
 @admin_required
 def server_action(server_id):
+    Server.query.get_or_404(server_id)
     action = request.json.get('action')
     if action == 'start':
         success = start_server(server_id)
@@ -204,6 +198,22 @@ def delete_user(user_id):
     user = User.query.get_or_404(user_id)
     if user.id == current_user.id:
         return jsonify({'success': False, 'error': 'Cannot delete yourself'})
+    if user.owned_servers:
+        return jsonify({'success': False, 'error': 'Uživatel vlastní servery, nejdřív je převeďte na někoho jiného.'})
+
+    # Obsah patřící serveru přejde na jeho vlastníka
+    for model, author_column in ((PlayerNotice, 'author_id'), (ModPack, 'author_id'), (PlayerAccessCode, 'created_by')):
+        for record in model.query.filter_by(**{author_column: user.id}):
+            setattr(record, author_column, record.server.owner_id)
+
+    # Osobní data zmizí s účtem
+    for identity in MinecraftPlayerIdentity.query.filter_by(user_id=user.id):
+        MinecraftPlaySession.query.filter_by(identity_id=identity.id).delete()
+        db.session.delete(identity)
+    PlayerReport.query.filter_by(author_id=user.id).delete()
+    for model in (PlayerServerAccess, PluginUpdateLog, ModUpdateLog):
+        model.query.filter_by(user_id=user.id).delete()
+
     db.session.delete(user)
     db.session.commit()
     return jsonify({'success': True})
@@ -248,37 +258,14 @@ def builds():
 @login_required
 @admin_required
 def sync_build(build_name):
-    from sync_paper import run_sync as sync_paper
-    from sync_folia import run_sync as sync_folia
-    from sync_fabric import run_sync as sync_fabric
-    from sync_forge import run_sync as sync_forge
+    run_sync = BUILD_SYNCS.get(build_name.upper())
+    if not run_sync:
+        return jsonify({'success': False, 'error': 'Unknown build type'})
     try:
-        if build_name.upper() == 'PAPER':
-            result = sync_paper()
-        elif build_name.upper() == 'FOLIA':
-            result = sync_folia()
-        elif build_name.upper() == 'FABRIC':
-            result = sync_fabric()
-        elif build_name.upper() == 'FORGE':
-            result = sync_forge()
-        else:
-            return jsonify({'success': False, 'error': 'Unknown build type'})
-        return jsonify({'success': True, 'message': result.get('message')})
+        result = run_sync()
+        return jsonify({'success': not result['failed'], 'message': result['message']})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)})
-
-@admin_bp.route('/run-script', methods=['POST'])
-@login_required
-@admin_required
-def run_script():
-    script = request.json.get('script')
-    allowed = ['create_data.py', 'manage.py']  # jen pro ukázku
-    if script not in allowed:
-        return jsonify({'success': False, 'error': 'Script not allowed'})
-    try:
-        result = subprocess.run([sys.executable, script], capture_output=True, text=True)
-        return jsonify({'success': True, 'output': result.stdout, 'error': result.stderr})
-    except Exception as e:
+        current_app.logger.exception('Synchronizace buildů selhala')
         return jsonify({'success': False, 'error': str(e)})
 
 @admin_bp.route('/mods')
@@ -308,7 +295,6 @@ def delete_mod(mod_id):
     # V modelech není definováno cascade, ručně vyčistíme spojovací tabulky
     mod.servers = []   # odstraní vazby M:N
     # Odebrat z modpacků (mod_pack_mods)
-    from models import mod_pack_mods
     db.session.execute(mod_pack_mods.delete().where(mod_pack_mods.c.mod_id == mod_id))
     
     db.session.delete(mod)

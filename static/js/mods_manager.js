@@ -104,8 +104,8 @@ async function loadInstalledMods() {
             const modItem = document.createElement('div');
             modItem.className = 'mod-item';
             modItem.innerHTML = `
-                <div class="mod-name">${mod.display_name || mod.name}</div>
-                <div class="mod-version">${mod.version}</div>
+                <div class="mod-name">${escapeHtml(mod.display_name || mod.name)}</div>
+                <div class="mod-version">${escapeHtml(mod.version)}</div>
                 <div class="mod-status">${mod.is_active ? 'Aktivní' : 'Neaktivní'}</div>
                 <div class="mod-actions">
                     <button class="mod-btn uninstall" data-mod-id="${mod.id}">
@@ -132,7 +132,7 @@ async function loadAvailableMods() {
         const searchTerm = document.getElementById('mods-search-input').value.toLowerCase();
         const category = document.getElementById('mods-filter-category').value;
 
-        const response = await fetch(`/api/mods/available?search=${searchTerm}&category=${category}&server_id=${currentServerId}`);
+        const response = await fetch(`/api/mods/available?search=${encodeURIComponent(searchTerm)}&category=${category}&server_id=${currentServerId}`);
         
         if (!response.ok) {
             throw new Error(`HTTP error! status: ${response.status}`);
@@ -180,9 +180,9 @@ async function loadAvailableMods() {
             const modItem = document.createElement('div');
             modItem.className = 'mod-item';
             modItem.innerHTML = `
-                <div class="mod-name">${mod.display_name || mod.name}</div>
-                <div class="mod-version">${mod.version}</div>
-                <div class="mod-description">${mod.description || 'Žádný popis'}</div>
+                <div class="mod-name">${escapeHtml(mod.display_name || mod.name)}</div>
+                <div class="mod-version">${escapeHtml(mod.version)}</div>
+                <div class="mod-description">${escapeHtml(mod.description || 'Žádný popis')}</div>
                 <div class="mod-actions">
                     ${isInstalled ? 
                         '<span class="already-installed">Nainstalováno</span>' : 
@@ -211,7 +211,7 @@ async function loadAvailableMods() {
             list.innerHTML = `
                 <div class="mod-item error">
                     <i class="fas fa-exclamation-triangle"></i>
-                    Chyba při načítání modů: ${error.message}
+                    Chyba při načítání modů: ${escapeHtml(error.message)}
                 </div>
             `;
         }
@@ -340,11 +340,17 @@ async function updateMod(modId) {
     if (!confirm('Opravdu chcete aktualizovat tento mod?')) return;
 
     try {
-        // Zde byste volali API pro aktualizaci
-        // Toto je pouze příklad
-        showSuccess('Mod byl úspěšně aktualizován. Restartujte server pro aplikování změn.');
-        checkForUpdates();
-        loadInstalledMods();
+        const response = await fetch(`/api/mods/update?server_id=${currentServerId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mod_id: modId })
+        });
+        const result = await response.json();
+        if (!result.success) throw new Error(result.error);
+
+        await checkForUpdates();
+        await loadInstalledMods();
+        showSuccess(result.message);
     } catch (error) {
         showError('Chyba při aktualizaci: ' + error.message);
     }
@@ -604,7 +610,7 @@ function extractModNameFromUrl(url) {
 }
 
 function escapeHtml(unsafe) {
-    return unsafe
+    return String(unsafe ?? '')
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")

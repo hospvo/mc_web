@@ -2,7 +2,7 @@
 import { API_ENDPOINTS } from '../core/constants.js';
 import { api } from '../core/api.js';
 import { eventBus, EVENTS } from '../core/event-bus.js';
-import { getCurrentServerId, formatSize } from '../core/utils.js';
+import { escapeHtml, getCurrentServerId, formatSize } from '../core/utils.js';
 
 class BackupManager {
     constructor() {
@@ -58,15 +58,15 @@ class BackupManager {
                 backupItem.className = 'backup-item';
                 backupItem.innerHTML = `
                     <div class="backup-info">
-                        <strong>${backup.name}</strong>
+                        <strong>${escapeHtml(backup.name)}</strong>
                         <div>Vytvořeno: ${backup.date}</div>
                         <div>Velikost: ${backup.size_mb} MB</div>
                     </div>
                     <div class="backup-actions">
-                        <button class="btn btn-sm btn-success restore-btn" data-name="${backup.name}">
+                        <button class="btn btn-sm btn-success restore-btn" data-name="${escapeHtml(backup.name)}">
                             <i class="fas fa-undo"></i> Obnovit
                         </button>
-                        <button class="btn btn-sm btn-danger delete-btn" data-name="${backup.name}">
+                        <button class="btn btn-sm btn-danger delete-btn" data-name="${escapeHtml(backup.name)}">
                             <i class="fas fa-trash"></i> Smazat
                         </button>
                     </div>
